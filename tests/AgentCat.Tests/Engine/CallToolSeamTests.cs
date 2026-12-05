@@ -1496,7 +1496,11 @@ public class CallToolSeamTests
 
         Assert.Null(out1.Content);
         Assert.Equal(Serialize(r1), Serialize(out1));
-        Assert.Equal("""{"structuredContent":{"a":1}}""", Serialize(out1));
+        Assert.Equal(
+            Mcp.OmitsNullContent
+                ? """{"structuredContent":{"a":1}}"""
+                : """{"content":null,"structuredContent":{"a":1}}""",
+            Serialize(out1));
     }
 
     [Fact]
