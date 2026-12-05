@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -8,6 +9,9 @@ namespace AgentCat.Tests.TestSupport;
 
 internal static class Mcp
 {
+    // MCP 2.4.1 stopped omitting null properties by default; CallToolResult.Content has no per-property override.
+    public static bool OmitsNullContent => McpJsonUtilities.DefaultOptions.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull;
+
     public static CallToolResult Result(string json)
         => (CallToolResult)JsonSerializer.Deserialize(json, McpJsonUtilities.DefaultOptions.GetTypeInfo(typeof(CallToolResult)))!;
 

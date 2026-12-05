@@ -233,11 +233,12 @@ public class TokenEstimatorTests
     }
 
     [Theory]
-    [InlineData("{\"content\":null,\"structuredContent\":{\"result\":\"ok\"}}", 11)]
-    [InlineData("{\"content\":null,\"structuredContent\":{\"result\":\"ok\"},\"isError\":true}", 15)]
-    [InlineData("{\"content\":null,\"structuredContent\":{\"msg\":\"<b>café</b> \U0001F600\\n\"},\"_meta\":{\"k\":\"v\"}}", 20)]
-    public void Falls_back_to_the_whole_result_when_there_is_no_content_list(string json, int tokens)
+    [InlineData("{\"content\":null,\"structuredContent\":{\"result\":\"ok\"}}", 11, 15)]
+    [InlineData("{\"content\":null,\"structuredContent\":{\"result\":\"ok\"},\"isError\":true}", 15, 20)]
+    [InlineData("{\"content\":null,\"structuredContent\":{\"msg\":\"<b>café</b> \U0001F600\\n\"},\"_meta\":{\"k\":\"v\"}}", 20, 24)]
+    public void Falls_back_to_the_whole_result_when_there_is_no_content_list(string json, int tokensWhenOmitted, int tokensWhenPreserved)
     {
+        var tokens = Mcp.OmitsNullContent ? tokensWhenOmitted : tokensWhenPreserved;
         Assert.Equal(tokens, TokenEstimator.EstimateOutputTokens(Mcp.Result(json)));
     }
 
