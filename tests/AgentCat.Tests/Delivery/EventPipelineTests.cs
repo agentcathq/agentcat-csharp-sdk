@@ -543,7 +543,8 @@ public sealed class EventPipelineTests : IDisposable
             pipeline.Add(Item());
         }
 
-        await WaitUntilAsync(() => pipeline.ActiveCount == 5 && pipeline.QueueLength == 3);
+        // ActiveCount includes dequeued events whose sends have not started yet.
+        await WaitUntilAsync(() => _sender.HangingCount == 5 && pipeline.ActiveCount == 5 && pipeline.QueueLength == 3);
         _clock.HoldDelays();
 
         var shutdown = pipeline.ShutdownAsync();
