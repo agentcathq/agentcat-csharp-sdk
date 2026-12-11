@@ -317,12 +317,6 @@
           "ModelContextProtocol.Core": "1.0.0"
         }
       },
-      "System.Text.Json": {
-        "type": "Direct",
-        "requested": "[10.0.16, )",
-        "resolved": "10.0.16",
-        "contentHash": "z6dXhGH77lAOQXKUUmYMlAWXsLAnORVqAMRzrQ8ZluLGw9wVar2UY54GIlvf+Bw8U0ZsjH0pAq1B+SPoguDHJg=="
-      },
       "Microsoft.Extensions.AI.Abstractions": {
         "type": "Transitive",
         "resolved": "10.3.0",

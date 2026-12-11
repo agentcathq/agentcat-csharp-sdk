@@ -232,7 +232,7 @@ jobs:
           expected = {
               ".NETStandard2.0": [("AgentCat.Api", api), ("Microsoft.Bcl.Memory", pin("Microsoft.Bcl.Memory")), ("ModelContextProtocol", mcp[0]), ("System.Text.Json", json)],
               "net8.0": [("AgentCat.Api", api), ("ModelContextProtocol", mcp[0]), ("System.Text.Json", json)],
-              "net10.0": [("AgentCat.Api", api), ("ModelContextProtocol", mcp[0]), ("System.Text.Json", json)],
+              "net10.0": [("AgentCat.Api", api), ("ModelContextProtocol", mcp[0])],
           }
 
           root = ET.parse(sys.argv[1]).getroot()

@@ -38,7 +38,8 @@
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="AgentCat.Api" />
-    <PackageReference Include="System.Text.Json" />
+    <!-- net10.0 uses the shared framework's System.Text.Json; NuGet prunes this package on that target. -->
+    <PackageReference Include="System.Text.Json" Condition="'$(TargetFramework)' != 'net10.0'" />
     <!-- Raises the Microsoft.Bcl.Memory that ModelContextProtocol brings to netstandard2.0 past advisory GHSA-73j8-2gch-69rq. -->
     <PackageReference Include="Microsoft.Bcl.Memory" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
