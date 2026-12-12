@@ -228,9 +228,10 @@ jobs:
               return versions[0]
 
           api = pin("AgentCat.Api")
+          json = pin("System.Text.Json")
           expected = {
-              ".NETStandard2.0": [("AgentCat.Api", api), ("Microsoft.Bcl.Memory", pin("Microsoft.Bcl.Memory")), ("ModelContextProtocol", mcp[0])],
-              "net8.0": [("AgentCat.Api", api), ("ModelContextProtocol", mcp[0])],
+              ".NETStandard2.0": [("AgentCat.Api", api), ("Microsoft.Bcl.Memory", pin("Microsoft.Bcl.Memory")), ("ModelContextProtocol", mcp[0]), ("System.Text.Json", json)],
+              "net8.0": [("AgentCat.Api", api), ("ModelContextProtocol", mcp[0]), ("System.Text.Json", json)],
               "net10.0": [("AgentCat.Api", api), ("ModelContextProtocol", mcp[0])],
           }
 
