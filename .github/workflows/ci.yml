@@ -125,12 +125,17 @@ jobs:
       - name: Discover ModelContextProtocol versions
         id: discover
         run: python3 .github/scripts/discover-mcp-versions.py
-      # The Native AOT job runs the floor and the newest of those versions.
-      - name: Choose the Native AOT versions
+      # The Native AOT job runs the floor and the newest of those versions, each on the target frameworks that it
+      # supports: ModelContextProtocol 2.5.0 and later support .NET 10 and later only.
+      - name: Choose the Native AOT versions and target frameworks
         id: aot
         env:
           VERSIONS: ${{ steps.discover.outputs.versions }}
-        run: echo "versions=$(jq -c '[first, last] | unique' <<< "$VERSIONS")" >> "$GITHUB_OUTPUT"
+        run: |
+          targets="$(jq -c '[first, last] | unique | map(. as $mcp
+            | (if ($mcp | split(".") | map(tonumber)) >= [2, 5, 0] then ["net10.0"] else ["net8.0", "net10.0"] end)[]
+            | {mcp: $mcp, tfm: .})' <<< "$VERSIONS")"
+          echo "versions=$targets" >> "$GITHUB_OUTPUT"
 
   mcp-versions:
     name: mcp-versions (${{ matrix.mcp }})
@@ -264,7 +269,7 @@ jobs:
   # Native AOT apps built from the packed AgentCat, as a customer builds them (tests/AgentCat.Aot): the trim and AOT
   # warnings of the publish, then the events of a real run against a fake API.
   aot:
-    name: aot (${{ matrix.app }}, ${{ matrix.tfm }}, ${{ matrix.mcp }})
+    name: aot (${{ matrix.app }}, ${{ matrix.target.tfm }}, ${{ matrix.target.mcp }})
     needs: [changes, pack, mcp-discover]
     if: needs.changes.outputs.sdk == 'true'
     runs-on: ubuntu-24.04
@@ -273,8 +278,7 @@ jobs:
       fail-fast: false
       matrix:
         app: [stdio, http]
-        tfm: [net8.0, net10.0]
-        mcp: ${{ fromJSON(needs.mcp-discover.outputs.aot) }}
+        target: ${{ fromJSON(needs.mcp-discover.outputs.aot) }}
         include:
           - app: stdio
             project: Stdio
@@ -287,8 +291,8 @@ jobs:
         working-directory: tests/AgentCat.Aot
     env:
       APP: ${{ matrix.app }}
-      TFM: ${{ matrix.tfm }}
-      MCP: ${{ matrix.mcp }}
+      TFM: ${{ matrix.target.tfm }}
+      MCP: ${{ matrix.target.mcp }}
       PROJECT: ${{ matrix.project }}
       EXECUTABLE: ${{ matrix.executable }}
     steps:

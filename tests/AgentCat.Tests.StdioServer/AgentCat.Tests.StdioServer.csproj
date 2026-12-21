@@ -3,6 +3,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <!-- ModelContextProtocol 2.5.0 and later support .NET 10 and later only, so those versions are tested on net10.0. -->
+    <TargetFrameworks Condition="'$(McpTestVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(McpTestVersion)', '2.5.0'))">net10.0</TargetFrameworks>
     <IsPackable>false</IsPackable>
     <IsTestProject>false</IsTestProject>
     <ImplicitUsings>enable</ImplicitUsings>

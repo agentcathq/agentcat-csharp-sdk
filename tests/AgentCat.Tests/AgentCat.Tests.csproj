@@ -2,6 +2,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <!-- ModelContextProtocol 2.5.0 and later support .NET 10 and later only, so those versions are tested on net10.0. -->
+    <TargetFrameworks Condition="'$(McpTestVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(McpTestVersion)', '2.5.0'))">net10.0</TargetFrameworks>
     <TargetFrameworks Condition="'$(OS)' == 'Windows_NT'">$(TargetFrameworks);net472</TargetFrameworks>
     <IsPackable>false</IsPackable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -9,7 +11,8 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <!-- On net10.0 the ASP.NET Core framework supplies it, and a restore of net10.0 alone refuses the reference (NU1510). -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Condition="'$(TargetFramework)' != 'net10.0'" />
   </ItemGroup>
   <ItemGroup>
     <AssemblyMetadata Include="ExpectedVersionPrefix" Value="$(VersionPrefix)" />
