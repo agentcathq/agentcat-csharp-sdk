@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-21
+
 ### Behavior changes
 
 - **Sessions take one step.** The agent sends one `session_id` value for the whole conversation. The SDK derives the `ses_` session ID from that value, your project ID, the identified user (when `Identify` resolves one) and the UTC date. The agent no longer sends `start` and waits for an issued ID.
@@ -71,7 +73,8 @@ First release of the AgentCat SDK for C#.
 - The `AGENTCAT_ENABLED` kill switch. AgentCat stays off in test runs, and `AgentCatSdk.Fake()` records events for your own tests.
 - Trim-safe and Native AOT compatible builds.
 
-[Unreleased]: https://github.com/agentcathq/agentcat-csharp-sdk/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/agentcathq/agentcat-csharp-sdk/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/agentcathq/agentcat-csharp-sdk/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/agentcathq/agentcat-csharp-sdk/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/agentcathq/agentcat-csharp-sdk/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/agentcathq/agentcat-csharp-sdk/releases/tag/v1.0.0
