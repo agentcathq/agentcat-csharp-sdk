@@ -1,8 +1,1 @@
 #nullable enable
-AgentCat.AgentCatOptions.GetMoreToolsSecuritySchemes.get -> System.Collections.Generic.IList<AgentCat.ToolSecurityScheme!>?
-AgentCat.AgentCatOptions.GetMoreToolsSecuritySchemes.set -> void
-AgentCat.ToolSecurityScheme
-AgentCat.ToolSecurityScheme.Scopes.get -> System.Collections.Generic.IReadOnlyList<string!>?
-AgentCat.ToolSecurityScheme.Type.get -> string!
-static AgentCat.ToolSecurityScheme.NoAuth.get -> AgentCat.ToolSecurityScheme!
-static AgentCat.ToolSecurityScheme.OAuth2(params string![]! scopes) -> AgentCat.ToolSecurityScheme!

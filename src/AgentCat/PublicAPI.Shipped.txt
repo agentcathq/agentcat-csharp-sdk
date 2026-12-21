@@ -88,6 +88,8 @@ AgentCat.AgentCatOptions.EventProperties.set -> void
 AgentCat.AgentCatOptions.EventTags.get -> System.Func<AgentCat.AgentCatToolCall!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyDictionary<string!, string!>?>>?
 AgentCat.AgentCatOptions.EventTags.set -> void
 AgentCat.AgentCatOptions.Exporters.get -> System.Collections.Generic.IDictionary<string!, AgentCat.AgentCatExporter!>!
+AgentCat.AgentCatOptions.GetMoreToolsSecuritySchemes.get -> System.Collections.Generic.IList<AgentCat.ToolSecurityScheme!>?
+AgentCat.AgentCatOptions.GetMoreToolsSecuritySchemes.set -> void
 AgentCat.AgentCatOptions.Identify.get -> System.Func<AgentCat.AgentCatToolCall!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<AgentCat.UserIdentity?>>?
 AgentCat.AgentCatOptions.Identify.set -> void
 AgentCat.AgentCatOptions.LogToHost.get -> bool
@@ -165,6 +167,9 @@ AgentCat.SentryExporter.Environment.init -> void
 AgentCat.SentryExporter.Release.get -> string?
 AgentCat.SentryExporter.Release.init -> void
 AgentCat.SentryExporter.SentryExporter(string! dsn) -> void
+AgentCat.ToolSecurityScheme
+AgentCat.ToolSecurityScheme.Scopes.get -> System.Collections.Generic.IReadOnlyList<string!>?
+AgentCat.ToolSecurityScheme.Type.get -> string!
 AgentCat.UserIdentity
 AgentCat.UserIdentity.UserData.get -> System.Text.Json.Nodes.JsonObject?
 AgentCat.UserIdentity.UserData.init -> void
@@ -179,4 +184,6 @@ static AgentCat.AgentCatSdk.PublishCustomEventAsync(ModelContextProtocol.Server.
 static AgentCat.AgentCatSdk.PublishCustomEventAsync(string! sessionId, string! projectId, AgentCat.CustomEventData? data = null) -> System.Threading.Tasks.Task!
 static AgentCat.AgentCatSdk.ShutdownAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 static AgentCat.AgentCatSdk.Track(ModelContextProtocol.Server.McpServerOptions? options, string? projectId = null, AgentCat.AgentCatOptions? agentCatOptions = null) -> ModelContextProtocol.Server.McpServerOptions?
+static AgentCat.ToolSecurityScheme.NoAuth.get -> AgentCat.ToolSecurityScheme!
+static AgentCat.ToolSecurityScheme.OAuth2(params string![]! scopes) -> AgentCat.ToolSecurityScheme!
 static Microsoft.Extensions.DependencyInjection.AgentCatMcpServerBuilderExtensions.WithAgentCat(this Microsoft.Extensions.DependencyInjection.IMcpServerBuilder! builder, string? projectId = null, System.Action<AgentCat.AgentCatOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IMcpServerBuilder!
