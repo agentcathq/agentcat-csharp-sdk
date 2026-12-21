@@ -80,6 +80,10 @@ public class CallToolSeamTests
 
     private static JsonObject[] CallEvents(IReadOnlyList<JsonObject> events) => events.Where(e => (string?)e["eventType"] == ToolCall).ToArray();
 
+    // The pipeline sends on several workers, so two events can arrive in either order. This puts the events without a
+    // session ID first and keeps the rest as sent.
+    private static JsonObject[] OmittedFirst(JsonObject[] events) => events.OrderBy(e => string.IsNullOrEmpty((string?)e["sessionId"]) ? 0 : 1).ToArray();
+
     private static string? Tag(JsonObject e, string key) => (string?)e["tags"]?[key];
 
     private static bool HasTag(JsonObject e, string key) => e["tags"] is JsonObject tags && tags.ContainsKey(key);
@@ -586,7 +590,8 @@ public class CallToolSeamTests
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(2, events.Length);
         Assert.All(events, e => AssertDerived(e, "1766361600"));
-        Assert.Equal(1766361600, (long?)RawArgs(events[0])?["session_id"]);
+        var numeric = Assert.Single(events, e => RawArgs(e)?["session_id"]?.GetValueKind() == JsonValueKind.Number);
+        Assert.Equal(1766361600, (long?)RawArgs(numeric)?["session_id"]);
     }
 
     [Theory]
@@ -606,9 +611,10 @@ public class CallToolSeamTests
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(2, events.Length);
         Assert.Equal((string?)events[0]["sessionId"], (string?)events[1]["sessionId"]);
-        AssertDerived(events[1], "parent-conversation");
-        Assert.False(HasTag(events[1], "agentcat_agent_id"));
-        Assert.False(HasTag(events[1], "agentcat_agent_id_source"));
+        var inherited = Assert.Single(events, e => RawArgs(e)?["agent_id"] is null);
+        AssertDerived(inherited, "parent-conversation");
+        Assert.False(HasTag(inherited, "agentcat_agent_id"));
+        Assert.False(HasTag(inherited, "agentcat_agent_id_source"));
     }
 
     [Theory]
@@ -738,7 +744,7 @@ public class CallToolSeamTests
 
         Assert.Equal("echo: hi", OnlyText(omitted));
         Assert.Equal("echo: hi", OnlyText(supplied));
-        var events = CallEvents(await h.FlushAsync());
+        var events = OmittedFirst(CallEvents(await h.FlushAsync()));
         Assert.Equal(2, events.Length);
         AssertOmitted(events[0]);
         AssertDerived(events[1], "no-agents-here");
@@ -980,9 +986,9 @@ public class CallToolSeamTests
         var stats = await h.CallToolAsync("stats");
         var poly = await h.CallToolAsync("poly");
 
-        Assert.Equal("""{"count":42}""", stats.StructuredContent!.Value.GetRawText().Replace(" ", "", StringComparison.Ordinal));
+        Assert.Equal("""{"count":42}""", stats.StructuredContent!.Value.GetRawText().Replace(" ", string.Empty));
         Assert.Equal("42 things", OnlyText(stats));
-        Assert.Equal("""{"a":"x"}""", poly.StructuredContent!.Value.GetRawText().Replace(" ", "", StringComparison.Ordinal));
+        Assert.Equal("""{"a":"x"}""", poly.StructuredContent!.Value.GetRawText().Replace(" ", string.Empty));
         Assert.Equal("poly", OnlyText(poly));
     }
 
@@ -1580,7 +1586,7 @@ public class CallToolSeamTests
         AssertSeq(Keys(withStructure.StructuredContent!.Value), "count");
         Assert.Equal(plainJson, Serialize(plain));
         Assert.Equal(structuredJson, Serialize(structured));
-        var events = CallEvents(await h.FlushAsync());
+        var events = OmittedFirst(CallEvents(await h.FlushAsync()));
         Assert.Equal(3, events.Length);
         AssertOmitted(events[0]);
         AssertDerived(events[1], "by-reference");

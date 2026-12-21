@@ -561,7 +561,9 @@ public class ThrownExceptionTests
         Assert.Equal(new[] { Converted("explode") }, Texts(first));
         Assert.True(second.IsError);
         Assert.Equal(new[] { Converted("explode") }, Texts(second));
-        var events = (await h.FlushAsync()).Where(e => (string?)e["eventType"] == ToolCall).ToArray();
+        // The pipeline sends on several workers, so the two events can arrive in either order.
+        var events = (await h.FlushAsync()).Where(e => (string?)e["eventType"] == ToolCall)
+            .OrderBy(e => string.IsNullOrEmpty((string?)e["sessionId"]) ? 0 : 1).ToArray();
         Assert.Equal(2, events.Length);
         Assert.True(string.IsNullOrEmpty((string?)events[0]["sessionId"]));
         AssertDerived(events[1], "thrown-conversation");
