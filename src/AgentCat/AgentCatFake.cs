@@ -45,7 +45,7 @@ namespace AgentCat;
 /// </para>
 /// <para>
 /// While no fake is current, a stateless HTTP server that you set up under a fake serves its requests unchanged: no
-/// <c>get_more_tools</c> tool, no <c>context</c> parameters and no session text, until a new fake is current. A stdio or
+/// <c>get_more_tools</c> tool and no injected parameters, until a new fake is current. A stdio or
 /// stateful HTTP server builds its server options once, so it keeps these AgentCat changes for its lifetime, also after
 /// the fake is disposed.
 /// </para>

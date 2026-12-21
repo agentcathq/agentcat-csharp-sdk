@@ -51,19 +51,14 @@ public static class AgentCatMcpServerBuilderExtensions
     /// AgentCat adds its <c>tools/call</c> filters at both ends of the filter list, after your <c>Configure</c> steps.
     /// A filter that you insert at index 0 later, in <c>ConfigureSessionOptions</c> or in a <c>PostConfigure</c> step
     /// that you register after this call, runs outside AgentCat. When such a filter turns a tool exception into its own
-    /// result, that result still gets the session text, but the event records the error result that the MCP SDK builds
-    /// from the exception, which the client does not see.
+    /// result, the client gets that result, but the event records the error result that the MCP SDK builds from the
+    /// exception, which the client does not see.
     /// </para>
     /// <para>
-    /// On ModelContextProtocol 1.x, AgentCat hands the tool's own result object outward when it adds nothing to it. A
+    /// On ModelContextProtocol 1.x, AgentCat hands the tool's own result object outward. A
     /// filter outside AgentCat that changes that result in place therefore races the event's later read: the event can
     /// carry the change or lose its response field, and the response to the client is not affected. A filter that needs
     /// to change the result returns a new one.
-    /// </para>
-    /// <para>
-    /// On ModelContextProtocol 2.x, an error result built from a tool exception gets no session text in two cases:
-    /// implicit MRTR (a tool that asks the client for input on a stateful session), and a tool call that runs as a
-    /// background task of the MCP Tasks extension.
     /// </para>
     /// <para>
     /// On an ASP.NET Core server, AgentCat copies the HTTP request headers and URL into each tool-call event, at
