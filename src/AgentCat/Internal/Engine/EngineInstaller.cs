@@ -110,20 +110,17 @@ internal static class EngineInstaller
     private static void AddSeams(McpServerOptions options, EngineSeams seams)
     {
         var request = options.Filters.Request;
-        var message = options.Filters.Message;
         try
         {
             request.ListToolsFilters.Insert(0, seams.List);
             request.CallToolFilters.Insert(0, seams.Outer);
             request.CallToolFilters.Add(seams.Inner);
-            message.OutgoingFilters.Insert(0, seams.Outgoing);
         }
         catch (Exception)
         {
             TryRemove(request.ListToolsFilters, seams.List);
             TryRemove(request.CallToolFilters, seams.Outer);
             TryRemove(request.CallToolFilters, seams.Inner);
-            TryRemove(message.OutgoingFilters, seams.Outgoing);
             throw;
         }
     }

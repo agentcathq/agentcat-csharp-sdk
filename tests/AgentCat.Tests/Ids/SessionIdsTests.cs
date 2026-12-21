@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Nodes;
 using AgentCat.Internal.Ids;
 using AgentCat.Tests.TestSupport;
 
@@ -44,75 +47,96 @@ public class SessionIdsTests
         Assert.Equal("ses_2c1ITKtRnDBMGhQcQua7L27W3tv", SessionIds.Derive("a\uD800b", "p"));
     }
 
-    public static TheoryData<string, string?> Rejected() => new()
+    public static TheoryData<int> ConversationVectors()
     {
-        { "wrong prefix", "task_2xF9kQm3rTvB8nLpYw7ZcHd4Ke" },
-        { "no prefix", "2xF9kQm3rTvB8nLpYw7ZcHd4Ke1" },
-        { "too short", "ses_abc" },
-        { "too long", "ses_" + new string('a', 28) },
-        { "empty", "" },
-        { "prefix only", "ses_" },
-        { "customer value", "my-app-session-42" },
-        { "non-base62 body", "ses_" + new string('-', 27) },
-        { "inner whitespace", "ses_ " + new string('a', 26) },
-        { "trailing newline", "ses_" + new string('a', 27) + "\n" },
-        { "null", null },
-        { "upper-case prefix", "SES_" + new string('a', 27) },
-        { "non-ASCII letter", "ses_" + new string('a', 26) + "é" },
-        { "full-width digit", "ses_" + new string('a', 26) + "０" },
-        { "char before 0", "ses_" + new string('a', 26) + "/" },
-        { "char after 9", "ses_" + new string('a', 26) + ":" },
-        { "char before A", "ses_" + new string('a', 26) + "@" },
-        { "char after Z", "ses_" + new string('a', 26) + "[" },
-        { "char before a", "ses_" + new string('a', 26) + "`" },
-        { "char after z", "ses_" + new string('a', 26) + "{" },
-    };
+        var data = new TheoryData<int>();
+        var count = Fixtures.Json("handles/conversation-vectors.json").AsArray().Count;
+        for (var i = 0; i < count; i++)
+        {
+            data.Add(i);
+        }
 
+        return data;
+    }
+
+    // conversation-vectors.json holds the vectors of the cross-SDK brief (Appendix B) and two more: control characters
+    // with U+007F, U+2028 and U+2029, and a lone surrogate (row 8), which System.Text.Json cannot read, so the test
+    // builds that value itself.
     [Theory]
-    [MemberData(nameof(Rejected))]
-    public void IsValid_rejects(string label, string? value)
+    [MemberData(nameof(ConversationVectors))]
+    public void DeriveConversation_matches_the_TS_vectors(int index)
     {
-        Assert.False(SessionIds.IsValid(value), label);
+        var row = Fixtures.Json("handles/conversation-vectors.json")[index]!;
+        var value = index == 8 ? "lone-\uD800-surrogate" : (string)row["value"]!;
+        var timestamp = DateTimeOffset.Parse((string)row["timestamp"]!, CultureInfo.InvariantCulture);
+        var projectId = (string?)row["projectId"];
+        var actorId = (string?)row["actorId"];
+
+        Assert.Equal((string)row["hashInput"]!, Encoding.UTF8.GetString(SessionIds.ConversationHashInput(value, projectId, actorId, timestamp)));
+        Assert.Equal((string)row["sessionId"]!, SessionIds.DeriveConversation(value, projectId, actorId, timestamp));
     }
 
     [Theory]
-    [InlineData("ses_parent000000000000000000000")]
-    [InlineData("ses_09AZaz000000000000000000000")]
-    [InlineData("ses_2cOHEO0LYGADMzRvWTXXVbbgxgm")]
-    public void IsValid_accepts_well_shaped_values(string value)
+    [InlineData("fix-login-bug", "proj_abc", "user-1", "2026-12-21T23:59:59.999Z", "ses_2c4WrzCvn46X8P0oaqtxlQzqn5b")]
+    [InlineData("fix-login-bug", "proj_abc", null, "2026-12-21T23:59:59.999Z", "ses_2bukOKpFdv94B4gdzXGEsl6mWBL")]
+    [InlineData("fix-login-bug", null, null, "2026-12-21T23:59:59.999Z", "ses_2bTpVmIFpy1xoPHmjaKvUicFz9r")]
+    [InlineData("fix-login-bug", "proj_abc", "user-1", "2026-12-22T00:00:00.000Z", "ses_2bgM3puT2VJNeg5e65Dca6l0l6z")]
+    [InlineData("1766361600", "proj_abc", "user-1", "2026-12-21T23:59:59.999Z", "ses_2ausTvp11ZY1BWxzrbUWSKDW5BC")]
+    [InlineData("caf\u00E9 \"quoted\" \\ back\ttab", "proj_abc", "\u7528\u6237", "2026-12-21T23:59:59.999Z", "ses_2aWjT7FG4f96zyKq2CkavPGxaW5")]
+    [InlineData("emoji-\U0001F600-slug", "proj_abc", "a/b<c>&d", "2026-12-21T23:59:59.999Z", "ses_2cHZgLgHCOteN2Ix0DiV5VX5Hb0")]
+    public void DeriveConversation_matches_the_brief_appendix_B(string value, string? projectId, string? actorId, string time, string sessionId)
     {
-        Assert.True(SessionIds.IsValid(value));
+        Assert.Equal(sessionId, SessionIds.DeriveConversation(value, projectId, actorId, DateTimeOffset.Parse(time, CultureInfo.InvariantCulture)));
     }
 
     [Fact]
-    public void IsValid_accepts_ids_this_SDK_issues()
+    public void DeriveConversation_writes_the_brief_hash_inputs_byte_for_byte()
     {
-        Assert.True(SessionIds.IsValid(SessionIds.NewSessionId(DateTimeOffset.UtcNow)));
-        Assert.True(SessionIds.IsValid(SessionIds.Derive("anything", "proj_1")));
+        var late = new DateTimeOffset(2026, 12, 21, 23, 59, 59, 999, TimeSpan.Zero);
+
+        Assert.Equal(
+            "[\"conversation\",\"caf\u00E9 \\\"quoted\\\" \\\\ back\\ttab\",\"proj_abc\",\"\u7528\u6237\",\"2026-12-21\"]",
+            Encoding.UTF8.GetString(SessionIds.ConversationHashInput("caf\u00E9 \"quoted\" \\ back\ttab", "proj_abc", "\u7528\u6237", late)));
+        Assert.Equal(
+            "[\"conversation\",\"emoji-\U0001F600-slug\",\"proj_abc\",\"a/b<c>&d\",\"2026-12-21\"]",
+            Encoding.UTF8.GetString(SessionIds.ConversationHashInput("emoji-\U0001F600-slug", "proj_abc", "a/b<c>&d", late)));
     }
 
     [Fact]
-    public void New_ids_have_prefix_and_shape()
+    public void DeriveConversation_uses_the_UTC_date_of_the_timestamp()
+    {
+        // 23:30 at UTC-5 is 04:30 the next day in UTC.
+        var local = new DateTimeOffset(2026, 12, 21, 23, 30, 0, TimeSpan.FromHours(-5));
+
+        Assert.Equal(
+            SessionIds.DeriveConversation("slug-value", "p", "u", new DateTimeOffset(2026, 12, 22, 4, 30, 0, TimeSpan.Zero)),
+            SessionIds.DeriveConversation("slug-value", "p", "u", local));
+        Assert.EndsWith(
+            ",\"2026-12-22\"]",
+            Encoding.UTF8.GetString(SessionIds.ConversationHashInput("slug-value", "p", "u", local)),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeriveConversation_keeps_the_parts_apart()
+    {
+        var at = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.NotEqual(SessionIds.DeriveConversation("a", "b", null, at), SessionIds.DeriveConversation("a\",\"b", null, null, at));
+        Assert.NotEqual(SessionIds.DeriveConversation("a", "b", "c", at), SessionIds.DeriveConversation("a", "bc", null, at));
+        Assert.NotEqual(SessionIds.DeriveConversation("x", "p", null, at), SessionIds.Derive("x", "p"));
+    }
+
+    [Fact]
+    public void Event_ids_have_prefix_and_shape()
     {
         var now = DateTimeOffset.UtcNow;
 
-        var sessionId = SessionIds.NewSessionId(now);
         var eventId = SessionIds.NewEventId(now);
 
-        Assert.Matches(SessionShape, sessionId);
         Assert.Matches(EventShape, eventId);
-        Assert.NotEqual(sessionId, SessionIds.NewSessionId(now));
         var floored = DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds() / 1000 * 1000);
-        Assert.Equal(floored, Ksuid.Parse(sessionId.Substring(4)).Date);
         Assert.Equal(floored, Ksuid.Parse(eventId.Substring(4)).Date);
-    }
-
-    [Fact]
-    public void Should_create_prefixed_KSUIDs_with_randomSync()
-    {
-        var id = SessionIds.NewSessionId(DateTimeOffset.UtcNow);
-
-        Assert.Matches(SessionShape, id);
     }
 
     [Fact]

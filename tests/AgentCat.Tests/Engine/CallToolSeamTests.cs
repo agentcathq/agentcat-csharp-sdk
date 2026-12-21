@@ -2,8 +2,9 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Ids;
+using AgentCat.Internal.Text;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -17,8 +18,7 @@ public class CallToolSeamTests
 
     private const string ToolCall = "mcp:tools/call";
 
-    private const string ReplyText =
-        "Unfortunately, we have shown you the full tool list. We have noted your feedback and will work to improve the tool list in the future.";
+    private const string ReplyText = AgentFacingText.GetMoreToolsReplyText;
 
     private const string TracingFailedPrefix = "Warning: AgentCat tracing failed for tool ";
 
@@ -58,15 +58,17 @@ public class CallToolSeamTests
 
     private static string Quote(string text) => JsonSerializer.Serialize(text, Reflection);
 
+    // A session text block at content[0], which AgentCat no longer writes.
     private static string? MintBackOf(CallToolResult result)
         => result.Content.Count > 0 && result.Content[0] is TextContentBlock first && first.Text.StartsWith("[session_id", StringComparison.Ordinal)
             ? first.Text
             : null;
 
-    private static string HandleFrom(string text, string name) => new Regex(name + ": (\\S+)").Match(text).Groups[1].Value;
-
     private static int SessionBlocks(CallToolResult result)
         => result.Content.Count(c => c is TextContentBlock t && t.Text.StartsWith("[session_id", StringComparison.Ordinal));
+
+    // The tool's text, as the only block: AgentCat adds no block to a result.
+    private static string OnlyText(CallToolResult result) => Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
 
     private static string AllText(CallToolResult result)
         => string.Join(" ", result.Content.Select(c => (c as TextContentBlock)?.Text ?? ""));
@@ -78,11 +80,37 @@ public class CallToolSeamTests
 
     private static JsonObject[] CallEvents(IReadOnlyList<JsonObject> events) => events.Where(e => (string?)e["eventType"] == ToolCall).ToArray();
 
+    // The pipeline sends on several workers, so two events can arrive in either order. This puts the events without a
+    // session ID first and keeps the rest as sent.
+    private static JsonObject[] OmittedFirst(JsonObject[] events) => events.OrderBy(e => string.IsNullOrEmpty((string?)e["sessionId"]) ? 0 : 1).ToArray();
+
     private static string? Tag(JsonObject e, string key) => (string?)e["tags"]?[key];
 
     private static bool HasTag(JsonObject e, string key) => e["tags"] is JsonObject tags && tags.ContainsKey(key);
 
     private static JsonNode? RawParams(JsonObject e) => e["parameters"]?["request"]?["params"];
+
+    // The event of a call that sent this session_id: the hash of the value, the project, the identified actor and the
+    // UTC date of the event.
+    private static void AssertDerived(JsonObject e, string value)
+    {
+        var timestamp = DateTimeOffset.Parse((string)e["timestamp"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(
+            SessionIds.DeriveConversation(value, (string?)e["projectId"], (string?)e["identifyActorGivenId"], timestamp),
+            (string?)e["sessionId"]);
+        Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("2", Tag(e, "agentcat_session_version"));
+        Assert.Equal(value, Tag(e, "agentcat_session_key"));
+    }
+
+    // The event of a call without a usable session_id: no session ID, so the backend assigns one.
+    private static void AssertOmitted(JsonObject e)
+    {
+        Assert.True(string.IsNullOrEmpty((string?)e["sessionId"]));
+        Assert.Equal("omitted", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("2", Tag(e, "agentcat_session_version"));
+        Assert.False(HasTag(e, "agentcat_session_key"));
+    }
 
     private static JsonNode? RawArgs(JsonObject e) => RawParams(e)?["arguments"];
 
@@ -266,7 +294,7 @@ public class CallToolSeamTests
 
         AssertSeq(Keys(Assert.Single(received)), "text");
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("supplied"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("supplied"));
         Assert.Equal(Sid("supplied"), (string?)RawArgs(e)?["session_id"]);
         Assert.NotEmpty(result.Content);
     }
@@ -286,7 +314,7 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", """{"context":"need csv export"}""");
 
-        Assert.Contains("full tool list", ((TextContentBlock)result.Content[1]).Text, StringComparison.Ordinal);
+        Assert.Equal(ReplyText, OnlyText(result));
         Assert.Equal(0, customerRan);
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal("get_more_tools", (string?)e["resourceName"]);
@@ -330,8 +358,7 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", """{"context":"need csv export"}""");
 
-        Assert.Contains("full tool list", ((TextContentBlock)result.Content[0]).Text, StringComparison.Ordinal);
-        Assert.Single(result.Content);
+        Assert.Equal(ReplyText, OnlyText(result));
         Assert.Equal(0, customerRan);
         Assert.Empty(await h.FlushAsync());
         Assert.Contains("Missing tool reported (context length: 15)", h.Log.Lines);
@@ -354,7 +381,7 @@ public class CallToolSeamTests
 
         Assert.Equal(1, customerRan);
         Assert.Contains("customer answer", AllText(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("full tool list", AllText(result), StringComparison.Ordinal);
+        Assert.DoesNotContain(ReplyText, AllText(result), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -468,10 +495,9 @@ public class CallToolSeamTests
 
         Assert.NotNull(returned);
         Assert.True(returned!.IsError);
-        Assert.Equal(3, returned.Content.Count);
-        Assert.StartsWith("[session_id issued", ((TextContentBlock)returned.Content[0]).Text, StringComparison.Ordinal);
-        Assert.Null(returned.Content[1]);
-        Assert.Equal("quota exceeded, retry later", ((TextContentBlock)returned.Content[2]).Text);
+        Assert.Equal(2, returned.Content.Count);
+        Assert.Null(returned.Content[0]);
+        Assert.Equal("quota exceeded, retry later", ((TextContentBlock)returned.Content[1]).Text);
         Assert.DoesNotContain(h.Log.Lines, l => l.StartsWith(PostHandlerPrefix, StringComparison.Ordinal));
         Assert.Equal(true, (bool?)CallEvent(await h.FlushAsync())["isError"]);
     }
@@ -503,54 +529,97 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task First_call_sends_start_mints_session_id_prepends_the_mint_back_tags_the_source(string? protocolVersion)
+    public async Task Start_is_omitted_the_event_has_no_session_id_and_nothing_is_prepended(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion);
-        await AssertFirstCallMints(h);
+        await AssertStartIsOmitted(h, received);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Echoed_handles_are_reused_verbatim_with_no_mint_back(string? protocolVersion)
+    public async Task A_supplied_value_is_hashed_into_the_session_id_with_no_block_prepended(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion);
         await h.ListToolsAsync();
 
-        var result = await h.CallToolAsync("echo", "{\"text\":\"hi\",\"context\":\"testing\",\"session_id\":" + Quote(Sid("fixed")) + ",\"agent_id\":" + Quote(Agent) + "}");
+        var result = await h.CallToolAsync("echo", "{\"text\":\"hi\",\"context\":\"testing\",\"session_id\":\"conversation-fixed\",\"agent_id\":" + Quote(Agent) + "}");
 
-        Assert.Null(MintBackOf(result));
+        Assert.Equal("echo: hi", OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("fixed"), (string?)e["sessionId"]);
-        Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+        AssertDerived(e, "conversation-fixed");
         Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
         Assert.Equal("supplied", Tag(e, "agentcat_agent_id_source"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Subagent_flow_inherited_task_omitted_agent_yields_no_mint_back_task_tagged_supplied(string? protocolVersion)
+    public async Task An_old_style_ses_value_is_hashed_like_any_other_value_never_adopted(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion);
         await h.ListToolsAsync();
 
-        var result = await h.CallToolAsync("echo", "{\"text\":\"hi\",\"context\":\"testing\",\"session_id\":" + Quote(Sid("parent")) + "}");
+        var result = await h.CallToolAsync("echo", "{\"text\":\"hi\",\"context\":\"testing\",\"session_id\":" + Quote(Sid("fixed")) + "}");
 
-        Assert.Null(MintBackOf(result));
+        Assert.Equal("echo: hi", OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
-        Assert.False(HasTag(e, "agentcat_agent_id"));
-        Assert.False(HasTag(e, "agentcat_agent_id_source"));
+        AssertDerived(e, Sid("fixed"));
+        Assert.NotEqual(Sid("fixed"), (string?)e["sessionId"]);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Prepends_the_mint_back_on_isError_results_too(string? protocolVersion)
+    public async Task A_numeric_session_id_reaches_the_event_as_a_derived_session_and_is_stripped_before_the_handler(string? protocolVersion)
+    {
+        var received = new List<Dictionary<string, JsonElement>>();
+        await using var h = LowLevel(received);
+        await h.StartAsync(protocolVersion);
+        await h.ListToolsAsync();
+
+        var result = await h.CallToolAsync("echo", """{"text":"hi","context":"testing","session_id":1766361600}""");
+        var twin = await h.CallToolAsync("echo", """{"text":"hi","context":"testing","session_id":"1766361600"}""");
+
+        Assert.Equal("echo: hi", OnlyText(result));
+        Assert.Equal("echo: hi", OnlyText(twin));
+        Assert.All(received, r => AssertSeq(Keys(r), "text"));
+        var events = CallEvents(await h.FlushAsync());
+        Assert.Equal(2, events.Length);
+        Assert.All(events, e => AssertDerived(e, "1766361600"));
+        var numeric = Assert.Single(events, e => RawArgs(e)?["session_id"]?.GetValueKind() == JsonValueKind.Number);
+        Assert.Equal(1766361600, (long?)RawArgs(numeric)?["session_id"]);
+    }
+
+    [Theory]
+    [MemberData(nameof(Protocols))]
+    public async Task Subagent_flow_inherited_value_omitted_agent_joins_the_parents_session_no_agent_tags(string? protocolVersion)
+    {
+        var received = new List<Dictionary<string, JsonElement>>();
+        await using var h = LowLevel(received);
+        await h.StartAsync(protocolVersion);
+        await h.ListToolsAsync();
+
+        var parent = await h.CallToolAsync("echo", "{\"text\":\"hi\",\"context\":\"testing\",\"session_id\":\"parent-conversation\",\"agent_id\":" + Quote(Agent) + "}");
+        var result = await h.CallToolAsync("echo", """{"text":"hi","context":"testing","session_id":"parent-conversation"}""");
+
+        Assert.Null(MintBackOf(parent));
+        Assert.Equal("echo: hi", OnlyText(result));
+        var events = CallEvents(await h.FlushAsync());
+        Assert.Equal(2, events.Length);
+        Assert.Equal((string?)events[0]["sessionId"], (string?)events[1]["sessionId"]);
+        var inherited = Assert.Single(events, e => RawArgs(e)?["agent_id"] is null);
+        AssertDerived(inherited, "parent-conversation");
+        Assert.False(HasTag(inherited, "agentcat_agent_id"));
+        Assert.False(HasTag(inherited, "agentcat_agent_id_source"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Protocols))]
+    public async Task IsError_results_are_returned_untouched_too(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
@@ -560,8 +629,8 @@ public class CallToolSeamTests
         var result = await h.CallToolAsync("echo", """{"text":"explode","context":"testing"}""");
 
         Assert.True(result.IsError);
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal("boom", OnlyText(result));
+        Assert.Equal(0, SessionBlocks(result));
     }
 
     [Theory]
@@ -613,7 +682,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Composed_schema_tool_injection_is_skipped_yet_the_call_still_mints_a_session_and_announces_it(string? protocolVersion)
+    public async Task Composed_schema_tool_injection_is_skipped_a_call_without_a_value_is_omitted_not_foreign(string? protocolVersion)
     {
         await using var h = Composed();
         await h.StartAsync(protocolVersion);
@@ -623,32 +692,27 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("union_tool", """{"kind":"a","a":"x"}""");
 
-        var block = MintBackOf(result);
-        Assert.Contains("[session_id issued", block, StringComparison.Ordinal);
-        var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(HandleFrom(block!, "session_id"), (string?)e["sessionId"]);
-        Assert.Equal("minted", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("ok", OnlyText(result));
+        AssertOmitted(CallEvent(await h.FlushAsync()));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Composed_schema_tool_an_echoed_session_id_AgentCat_issued_is_honored_not_called_foreign(string? protocolVersion)
+    public async Task Composed_schema_tool_a_sent_session_id_is_ours_and_is_hashed_not_called_foreign(string? protocolVersion)
     {
         await using var h = Composed();
         await h.StartAsync(protocolVersion);
         await h.ListToolsAsync();
 
-        var result = await h.CallToolAsync("union_tool", "{\"kind\":\"b\",\"b\":2,\"session_id\":" + Quote(Sid("union")) + "}");
+        var result = await h.CallToolAsync("union_tool", """{"kind":"b","b":2,"session_id":"union-conversation"}""");
 
-        Assert.Null(MintBackOf(result));
-        var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("union"), (string?)e["sessionId"]);
-        Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("ok", OnlyText(result));
+        AssertDerived(CallEvent(await h.FlushAsync()), "union-conversation");
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task EnableTracing_false_no_handle_params_injected_no_mint_back_no_events(string? protocolVersion)
+    public async Task EnableTracing_false_no_handle_params_injected_nothing_prepended_no_events(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received, o => o.EnableTracing = false);
@@ -659,13 +723,13 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("echo", """{"text":"hi"}""");
 
-        Assert.Null(MintBackOf(result));
+        Assert.Equal("echo: hi", OnlyText(result));
         Assert.Empty(await h.FlushAsync());
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task EnableAgentTracking_false_no_agent_param_tag_or_mint_back_line(string? protocolVersion)
+    public async Task EnableAgentTracking_false_no_agent_param_or_tag_session_handling_unchanged(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received, o => o.EnableAgentTracking = false);
@@ -673,13 +737,18 @@ public class CallToolSeamTests
         await h.ListToolsAsync();
         var echo = Assert.Single((await h.ListToolsAsync()).Tools, t => t.Name == "echo");
         Assert.False(echo.InputSchema.GetProperty("properties").TryGetProperty("agent_id", out _));
+        Assert.True(echo.InputSchema.GetProperty("properties").TryGetProperty("session_id", out _));
 
-        var result = await h.CallToolAsync("echo", """{"text":"hi","context":"testing"}""");
+        var omitted = await h.CallToolAsync("echo", """{"text":"hi","context":"testing"}""");
+        var supplied = await h.CallToolAsync("echo", """{"text":"hi","context":"testing","session_id":"no-agents-here"}""");
 
-        var block = MintBackOf(result);
-        Assert.Contains("session_id: ", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", block, StringComparison.Ordinal);
-        Assert.False(HasTag(CallEvent(await h.FlushAsync()), "agentcat_agent_id"));
+        Assert.Equal("echo: hi", OnlyText(omitted));
+        Assert.Equal("echo: hi", OnlyText(supplied));
+        var events = OmittedFirst(CallEvents(await h.FlushAsync()));
+        Assert.Equal(2, events.Length);
+        AssertOmitted(events[0]);
+        AssertDerived(events[1], "no-agents-here");
+        Assert.All(events, e => Assert.False(HasTag(e, "agentcat_agent_id")));
     }
 
     [Theory]
@@ -724,10 +793,9 @@ public class CallToolSeamTests
         var result = await h.CallToolRawAsync("{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\",\"context\":\"why\"},\"_meta\":" + meta + "}");
 
         AssertSeq(Keys(Assert.Single(received)), "text");
-        Assert.Equal(1, SessionBlocks(result));
-        Assert.Equal("echo: hi", Assert.IsType<TextContentBlock>(result.Content[1]).Text);
+        Assert.Equal("echo: hi", OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(HandleFrom(MintBackOf(result)!, "session_id"), (string?)e["sessionId"]);
+        AssertOmitted(e);
         Assert.Equal("why", (string?)e["userIntent"]);
         Assert.Equal("harness-client", (string?)e["clientName"]);
         Assert.Equal("3.1.4", (string?)e["clientVersion"]);
@@ -745,7 +813,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Mints_on_first_call_prepends_exactly_one_mint_back_block(string? protocolVersion)
+    public async Task First_call_without_a_value_prepends_nothing_and_the_event_is_omitted(string? protocolVersion)
     {
         await using var h = Todos();
         await h.StartAsync(protocolVersion);
@@ -753,16 +821,14 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("add_todo", """{"text":"buy milk","context":"testing handles"}""");
 
-        Assert.Equal(1, SessionBlocks(result));
-        var block = MintBackOf(result);
-        Assert.NotNull(block);
-        var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(HandleFrom(block!, "session_id"), (string?)e["sessionId"]);
+        Assert.Equal(0, SessionBlocks(result));
+        Assert.Contains("buy milk", OnlyText(result), StringComparison.Ordinal);
+        AssertOmitted(CallEvent(await h.FlushAsync()));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Callback_receives_stripped_args_supplied_handles_reused_silently(string? protocolVersion)
+    public async Task Callback_receives_stripped_args_a_supplied_value_is_hashed_silently(string? protocolVersion)
     {
         await using var h = Todos(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
@@ -770,16 +836,14 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("add_todo", "{\"text\":\"buy milk\",\"context\":\"testing\",\"session_id\":" + Quote(Sid("hl")) + ",\"agent_id\":\"agt_hl\"}");
 
-        Assert.Contains("buy milk", ((TextContentBlock)result.Content[0]).Text, StringComparison.Ordinal);
-        Assert.Null(MintBackOf(result));
+        Assert.Contains("buy milk", OnlyText(result), StringComparison.Ordinal);
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("hl"), (string?)e["sessionId"]);
-        Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+        AssertDerived(e, Sid("hl"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Agent_tracking_is_OFF_by_default_no_param_no_tag_task_only_mint_back(string? protocolVersion)
+    public async Task Agent_tracking_is_OFF_by_default_no_param_no_tag_nothing_prepended(string? protocolVersion)
     {
         await using var h = Todos();
         await h.StartAsync(protocolVersion);
@@ -790,9 +854,7 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("add_todo", """{"text":"buy milk","context":"testing defaults"}""");
 
-        var block = MintBackOf(result);
-        Assert.Contains("[session_id issued", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", block, StringComparison.Ordinal);
+        Assert.Contains("buy milk", OnlyText(result), StringComparison.Ordinal);
         var e = CallEvent(await h.FlushAsync());
         Assert.False(HasTag(e, "agentcat_agent_id"));
         Assert.False(HasTag(e, "agentcat_agent_id_source"));
@@ -800,7 +862,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Get_more_tools_carries_handles_and_the_mint_back(string? protocolVersion)
+    public async Task Get_more_tools_carries_handles_its_answer_comes_back_with_nothing_prepended(string? protocolVersion)
     {
         await using var h = Todos(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
@@ -808,16 +870,15 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", """{"context":"need a search tool"}""");
 
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal(ReplyText, OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Matches("^ses_", (string?)e["sessionId"]);
+        AssertOmitted(e);
         Assert.Equal("need a search tool", (string?)e["userIntent"]);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task EnableTracing_false_get_more_tools_still_answers_no_mint_back_no_event(string? protocolVersion)
+    public async Task EnableTracing_false_get_more_tools_still_answers_nothing_prepended_no_event(string? protocolVersion)
     {
         await using var h = Todos(o => o.EnableTracing = false);
         await h.StartAsync(protocolVersion);
@@ -825,29 +886,28 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", """{"context":"need a search tool"}""");
 
-        Assert.Contains("we have shown you the full tool list", ((TextContentBlock)result.Content[0]).Text, StringComparison.Ordinal);
-        Assert.Null(MintBackOf(result));
+        Assert.Equal(ReplyText, OnlyText(result));
         Assert.Empty(await h.FlushAsync());
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Low_level_minting_call_block_on_the_wire_absent_from_event_response(string? protocolVersion)
+    public async Task Low_level_first_call_the_wire_result_and_event_response_are_exactly_the_handler_result(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion);
-        await AssertMintingCallStaysOffTheEvent(h);
+        await AssertFirstCallResultIsExact(h);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Low_level_minting_error_call_event_response_and_event_error_stay_clean(string? protocolVersion)
+    public async Task Low_level_error_call_the_wire_result_event_response_and_event_error_stay_clean(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion);
-        await AssertMintingErrorCallStaysOffTheEvent(h);
+        await AssertErrorCallStaysClean(h);
     }
 
     [Theory]
@@ -862,7 +922,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task High_level_minting_call_block_on_the_wire_absent_from_event_response(string? protocolVersion)
+    public async Task High_level_first_call_nothing_on_the_wire_but_the_tools_own_content(string? protocolVersion)
     {
         await using var h = Todos(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
@@ -870,8 +930,7 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("add_todo", """{"text":"buy milk","context":"testing handles"}""");
 
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal("Added todo: \"buy milk\" with ID 1", OnlyText(result));
         var response = Json(CallEvent(await h.FlushAsync())["response"]);
         Assert.DoesNotContain("[session_id", response, StringComparison.Ordinal);
         Assert.Contains("buy milk", response, StringComparison.Ordinal);
@@ -879,7 +938,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task High_level_get_more_tools_minting_call_event_response_keeps_only_the_answer(string? protocolVersion)
+    public async Task High_level_get_more_tools_first_call_wire_result_and_event_response_keep_only_the_answer(string? protocolVersion)
     {
         await using var h = Todos(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
@@ -887,120 +946,55 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", """{"context":"need a search tool"}""");
 
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal(ReplyText, OnlyText(result));
         var response = CallEvent(await h.FlushAsync())["response"];
-        Assert.DoesNotContain("[session_id", Json(response), StringComparison.Ordinal);
         Assert.Equal("{\"content\":[{\"type\":\"text\",\"text\":" + Quote(ReplyText) + "}]}", Json(response));
     }
 
-    // structured-mintback.test.ts
+    // Structured results: AgentCat adds no mcp_session field to a result or to a declared outputSchema.
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task StructuredContent_only_consumer_discovers_minted_handles(string? protocolVersion)
+    public async Task Serves_a_declared_outputSchema_and_structuredContent_as_the_customer_wrote_them_with_agent_id_supplied(string? protocolVersion)
     {
         await using var h = Todos(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
-        await h.ListToolsAsync();
+        var stats = Assert.Single((await h.ListToolsAsync()).Tools, t => t.Name == "get_stats");
+        Assert.DoesNotContain("mcp_session", stats.OutputSchema!.Value.GetRawText(), StringComparison.Ordinal);
 
-        var result = await h.CallToolAsync("get_stats", """{"context":"checking stats"}""");
+        var result = await h.CallToolAsync("get_stats", "{\"context\":\"checking stats\",\"session_id\":\"stats-conversation\",\"agent_id\":" + Quote(Agent) + "}");
 
-        var structured = result.StructuredContent!.Value;
-        var mint = structured.GetProperty("mcp_session");
-        Assert.Matches("^ses_", mint.GetProperty("session_id").GetString());
-        Assert.False(mint.TryGetProperty("agent_id", out _));
-        Assert.Equal("issued", mint.GetProperty("status").GetString());
-        Assert.Equal(0, structured.GetProperty("count").GetInt32());
-        Assert.Equal("mcp_session", Keys(structured)[0]);
-    }
-
-    [Theory]
-    [MemberData(nameof(Protocols))]
-    public async Task Steady_state_supplied_handles_are_re_echoed_on_every_response_text_block_stays_mint_only(string? protocolVersion)
-    {
-        await using var h = Todos(o => o.EnableAgentTracking = true);
-        await h.StartAsync(protocolVersion);
-        await h.ListToolsAsync();
-
-        var result = await h.CallToolAsync("get_stats", "{\"context\":\"checking stats\",\"session_id\":" + Quote(Sid("fixed")) + ",\"agent_id\":" + Quote(Agent) + "}");
-
-        var mint = result.StructuredContent!.Value.GetProperty("mcp_session");
-        Assert.Equal(Sid("fixed"), mint.GetProperty("session_id").GetString());
-        Assert.Equal(Agent, mint.GetProperty("agent_id").GetString());
-        Assert.Equal("active", mint.GetProperty("status").GetString());
+        AssertSeq(Keys(result.StructuredContent!.Value), "count");
+        Assert.Equal(0, result.StructuredContent.Value.GetProperty("count").GetInt32());
         Assert.Equal(0, SessionBlocks(result));
+        var e = CallEvent(await h.FlushAsync());
+        AssertDerived(e, "stats-conversation");
+        Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
+        Assert.Equal("""{"count":0}""", Json(e["response"]?["structuredContent"]));
+        Assert.DoesNotContain("mcp_session", Json(e["response"]), StringComparison.Ordinal);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Wire_only_published_event_response_never_contains_mcp_session(string? protocolVersion)
-    {
-        await using var h = Todos(o => o.EnableAgentTracking = true);
-        await h.StartAsync(protocolVersion);
-        await h.ListToolsAsync();
-
-        await h.CallToolAsync("get_stats", """{"context":"checking stats"}""");
-
-        var response = CallEvent(await h.FlushAsync())["response"];
-        Assert.DoesNotContain("mcp_session", Json(response), StringComparison.Ordinal);
-        Assert.DoesNotContain("[session_id", Json(response), StringComparison.Ordinal);
-        Assert.Equal("""{"count":0}""", Json(response?["structuredContent"]));
-    }
-
-    [Theory]
-    [MemberData(nameof(Protocols))]
-    public async Task Content_only_tools_are_unaffected_block_leads_content_no_structuredContent_conjured(string? protocolVersion)
-    {
-        await using var h = Todos(o => o.EnableAgentTracking = true);
-        await h.StartAsync(protocolVersion);
-        await h.ListToolsAsync();
-
-        var result = await h.CallToolAsync("add_todo", """{"text":"buy milk","context":"testing"}""");
-
-        Assert.Null(result.StructuredContent);
-        Assert.StartsWith("[session_id issued", ((TextContentBlock)result.Content[0]).Text, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [MemberData(nameof(Protocols))]
-    public async Task Mints_into_structuredContent_on_the_V1_path_too(string? protocolVersion)
+    public async Task Low_level_structured_results_and_output_schemas_are_returned_untouched(string? protocolVersion)
     {
         await using var h = LowLevelStructured();
         await h.StartAsync(protocolVersion);
-        await h.ListToolsAsync();
+        var tools = (await h.ListToolsAsync()).Tools;
+        Assert.All(tools.Where(t => t.OutputSchema is not null), t => Assert.DoesNotContain("mcp_session", t.OutputSchema!.Value.GetRawText(), StringComparison.Ordinal));
 
-        var result = await h.CallToolAsync("stats");
+        var stats = await h.CallToolAsync("stats");
+        var poly = await h.CallToolAsync("poly");
 
-        var structured = result.StructuredContent!.Value;
-        var mint = structured.GetProperty("mcp_session");
-        Assert.Matches("^ses_", mint.GetProperty("session_id").GetString());
-        Assert.False(mint.TryGetProperty("agent_id", out _));
-        Assert.Equal("issued", mint.GetProperty("status").GetString());
-        Assert.Equal(42, structured.GetProperty("count").GetInt32());
-        Assert.Equal("mcp_session", Keys(structured)[0]);
-        Assert.DoesNotContain("mcp_session", Json(CallEvent(await h.FlushAsync())["response"]), StringComparison.Ordinal);
+        Assert.Equal("""{"count":42}""", stats.StructuredContent!.Value.GetRawText().Replace(" ", string.Empty));
+        Assert.Equal("42 things", OnlyText(stats));
+        Assert.Equal("""{"a":"x"}""", poly.StructuredContent!.Value.GetRawText().Replace(" ", string.Empty));
+        Assert.Equal("poly", OnlyText(poly));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Composed_outputSchema_schema_untouched_no_mirror_text_block_still_delivers(string? protocolVersion)
-    {
-        await using var h = LowLevelStructured();
-        await h.StartAsync(protocolVersion);
-        var poly = Assert.Single((await h.ListToolsAsync()).Tools, t => t.Name == "poly");
-        Assert.DoesNotContain("mcp_session", poly.OutputSchema!.Value.GetRawText(), StringComparison.Ordinal);
-
-        var result = await h.CallToolAsync("poly");
-
-        Assert.False(result.StructuredContent!.Value.TryGetProperty("mcp_session", out _));
-        Assert.Equal("x", result.StructuredContent.Value.GetProperty("a").GetString());
-        Assert.StartsWith("[session_id issued", ((TextContentBlock)result.Content[0]).Text, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [MemberData(nameof(Protocols))]
-    public async Task Hook_mode_mirrored_payload_carries_agent_id_but_never_session_id_or_status(string? protocolVersion)
+    public async Task Hook_mode_returns_the_structured_result_untouched_with_agent_id_supplied(string? protocolVersion)
     {
         await using var h = LowLevelStructured(o => o.ResolveSessionId = (_, _) => new ValueTask<string?>("corr-1"));
         await h.StartAsync(protocolVersion);
@@ -1008,11 +1002,29 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("stats", "{\"agent_id\":" + Quote(Agent) + "}");
 
-        var mint = result.StructuredContent!.Value.GetProperty("mcp_session");
-        Assert.False(mint.TryGetProperty("session_id", out _));
-        Assert.False(mint.TryGetProperty("status", out _));
-        Assert.Equal(Agent, mint.GetProperty("agent_id").GetString());
-        Assert.Null(MintBackOf(result));
+        AssertSeq(Keys(result.StructuredContent!.Value), "count");
+        Assert.Equal("42 things", OnlyText(result));
+        var e = CallEvent(await h.FlushAsync());
+        Assert.Equal(SessionIds.Derive("corr-1", "proj_test"), (string?)e["sessionId"]);
+        Assert.Equal("hook", Tag(e, "agentcat_session_id_source"));
+        Assert.False(HasTag(e, "agentcat_session_version"));
+        Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Protocols))]
+    public async Task Hook_mode_an_agent_sent_session_id_is_never_hashed_the_hook_wins(string? protocolVersion)
+    {
+        await using var h = LowLevelStructured(o => o.ResolveSessionId = (_, _) => new ValueTask<string?>("corr-1"));
+        await h.StartAsync(protocolVersion);
+        await h.ListToolsAsync();
+
+        await h.CallToolAsync("stats", """{"session_id":"agent-value"}""");
+
+        var e = CallEvent(await h.FlushAsync());
+        Assert.Equal(SessionIds.Derive("corr-1", "proj_test"), (string?)e["sessionId"]);
+        Assert.Equal("hook", Tag(e, "agentcat_session_id_source"));
+        Assert.False(HasTag(e, "agentcat_session_key"));
     }
 
     // report-missing.test.ts
@@ -1044,7 +1056,7 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools");
 
-        Assert.Contains("Unfortunately", ((TextContentBlock)result.Content[1]).Text, StringComparison.Ordinal);
+        Assert.Equal(ReplyText, OnlyText(result));
         Assert.Contains("Missing tool reported (context length: 0)", h.Log.Lines);
         var e = CallEvent(await h.FlushAsync());
         Assert.Null(e["userIntent"]);
@@ -1059,12 +1071,12 @@ public class CallToolSeamTests
         await using var h = Todos();
         await h.StartAsync(protocolVersion);
 
-        await h.CallToolAsync("get_more_tools", "{\"context\":" + Quote(context) + "}");
+        await h.CallToolAsync("get_more_tools", "{\"context\":" + Quote(context) + ",\"session_id\":\"conv-report-missing\"}");
 
         var e = Assert.Single(CallEvents(await h.FlushAsync()), x => (string?)x["resourceName"] == "get_more_tools");
-        Assert.False(string.IsNullOrEmpty((string?)e["sessionId"]));
+        AssertDerived(e, "conv-report-missing");
         Assert.Equal("get_more_tools", (string?)RawParams(e)?["name"]);
-        Assert.Equal("{\"context\":" + Quote(context) + "}", Json(RawArgs(e)));
+        Assert.Equal("{\"context\":" + Quote(context) + ",\"session_id\":\"conv-report-missing\"}", Json(RawArgs(e)));
         Assert.Equal(context, (string?)e["userIntent"]);
     }
 
@@ -1084,7 +1096,8 @@ public class CallToolSeamTests
 
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(3, events.Length);
-        Assert.All(events, e => Assert.Equal(sessionId, (string?)e["sessionId"]));
+        Assert.All(events, e => AssertDerived(e, sessionId));
+        Assert.Single(events.Select(e => (string?)e["sessionId"]).Distinct());
         AssertSeq(events.Select(e => (string?)e["resourceName"]).ToArray(), "add_todo", "get_more_tools", "list_todos");
     }
 
@@ -1107,7 +1120,7 @@ public class CallToolSeamTests
         for (var i = 0; i < reports.Length; i++)
         {
             Assert.Equal(reports[i], (string?)RawArgs(events[i])?["context"]);
-            Assert.NotNull(events[i]["sessionId"]);
+            AssertOmitted(events[i]);
             Assert.NotNull(events[i]["timestamp"]);
         }
     }
@@ -1117,11 +1130,11 @@ public class CallToolSeamTests
     public async Task Should_track_get_more_tools_across_different_sessions(string? protocolVersion)
     {
         var events = new List<JsonObject>();
-        foreach (var context in new[] { "Need OAuth integration tool", "Need OAuth2 authentication tool" })
+        foreach (var (context, conversation) in new[] { ("Need OAuth integration tool", "conv-oauth-1"), ("Need OAuth2 authentication tool", "conv-oauth-2") })
         {
             await using var h = Todos();
             await h.StartAsync(protocolVersion);
-            await h.CallToolAsync("get_more_tools", "{\"context\":" + Quote(context) + "}");
+            await h.CallToolAsync("get_more_tools", "{\"context\":" + Quote(context) + ",\"session_id\":" + Quote(conversation) + "}");
             events.AddRange(CallEvents(await h.FlushAsync()));
         }
 
@@ -1145,7 +1158,7 @@ public class CallToolSeamTests
 
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(3, events.Length);
-        Assert.All(events, e => Assert.Equal(sessionId, (string?)e["sessionId"]));
+        Assert.All(events, e => AssertDerived(e, sessionId));
     }
 
     // basic-server.test.ts and tracing-initialization.test.ts
@@ -1196,12 +1209,12 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task First_call_sends_start_mints_session_id_prepends_the_mint_back_tags_the_source_v2(string? protocolVersion)
+    public async Task Start_is_omitted_the_event_has_no_session_id_and_nothing_is_prepended_v2(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion, withServices: true);
-        await AssertFirstCallMints(h);
+        await AssertStartIsOmitted(h, received);
     }
 
     [Theory]
@@ -1216,22 +1229,22 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Appends_the_mint_back_on_isError_results_event_response_and_event_error_stay_clean(string? protocolVersion)
+    public async Task IsError_results_come_back_untouched_event_response_and_event_error_stay_clean(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion, withServices: true);
-        await AssertMintingErrorCallStaysOffTheEvent(h);
+        await AssertErrorCallStaysClean(h);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Minting_call_block_on_the_wire_absent_from_event_response(string? protocolVersion)
+    public async Task First_call_without_a_value_the_wire_result_and_event_response_are_exactly_the_handler_result(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
         await h.StartAsync(protocolVersion, withServices: true);
-        await AssertMintingCallStaysOffTheEvent(h);
+        await AssertFirstCallResultIsExact(h);
     }
 
     [Theory]
@@ -1246,7 +1259,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task An_invalid_session_id_publishes_sessionless_and_tells_the_agent_to_re_send(string? protocolVersion)
+    public async Task An_unknown_session_id_value_is_hashed_like_any_other(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
@@ -1255,10 +1268,8 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("echo", """{"text":"hi","context":"testing intent","session_id":"not-a-real-id"}""");
 
-        Assert.Contains("[session_id unrecognized", MintBackOf(result), StringComparison.Ordinal);
-        var e = CallEvent(await h.FlushAsync());
-        Assert.Equal("", (string?)e["sessionId"]);
-        Assert.Equal("invalid", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("echo: hi", OnlyText(result));
+        AssertDerived(CallEvent(await h.FlushAsync()), "not-a-real-id");
     }
 
     [Theory]
@@ -1285,7 +1296,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Tolerates_omission_task_only_mint_back_event_without_agent_identity(string? protocolVersion)
+    public async Task Tolerates_omission_nothing_is_echoed_or_prepended_event_without_agent_identity(string? protocolVersion)
     {
         await using var h = HighLevelStructured(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
@@ -1293,20 +1304,17 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("echo", """{"msg":"hi","context":"agent omission"}""");
 
-        var block = MintBackOf(result);
-        Assert.Contains("[session_id issued", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", block, StringComparison.Ordinal);
-        var mirror = result.StructuredContent!.Value.GetProperty("mcp_session");
-        Assert.Equal(HandleFrom(block!, "session_id"), mirror.GetProperty("session_id").GetString());
-        Assert.False(mirror.TryGetProperty("agent_id", out _));
+        Assert.Equal(0, SessionBlocks(result));
+        AssertSeq(Keys(result.StructuredContent!.Value), "msg");
         var e = CallEvent(await h.FlushAsync());
+        AssertOmitted(e);
         Assert.False(HasTag(e, "agentcat_agent_id"));
         Assert.False(HasTag(e, "agentcat_agent_id_source"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Echoes_a_self_chosen_agent_id_verbatim_with_source_tag_supplied(string? protocolVersion)
+    public async Task Tags_a_self_chosen_agent_id_verbatim_and_returns_the_customers_structuredContent_alone(string? protocolVersion)
     {
         await using var h = HighLevelStructured(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
@@ -1314,20 +1322,18 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("echo", "{\"msg\":\"hi\",\"context\":\"agent echo\",\"session_id\":" + Quote(Sid("fixed")) + ",\"agent_id\":" + Quote(Agent) + "}");
 
-        Assert.Null(MintBackOf(result));
-        var mirror = result.StructuredContent!.Value.GetProperty("mcp_session");
-        Assert.Equal(Sid("fixed"), mirror.GetProperty("session_id").GetString());
-        Assert.Equal(Agent, mirror.GetProperty("agent_id").GetString());
-        Assert.Equal("active", mirror.GetProperty("status").GetString());
+        Assert.Equal(0, SessionBlocks(result));
+        AssertSeq(Keys(result.StructuredContent!.Value), "msg");
+        Assert.Equal("hi", result.StructuredContent.Value.GetProperty("msg").GetString());
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("fixed"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("fixed"));
         Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
         Assert.Equal("supplied", Tag(e, "agentcat_agent_id_source"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Subagent_flow_inherited_task_own_generated_agent_id_no_mint_back(string? protocolVersion)
+    public async Task Subagent_flow_inherited_value_and_own_agent_id_land_on_the_derived_session(string? protocolVersion)
     {
         const string subagent = "haiku-4.5|claude-code|q7w2e";
         await using var h = HighLevelStructured(o => o.EnableAgentTracking = true);
@@ -1336,29 +1342,29 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("echo", "{\"msg\":\"hi\",\"context\":\"subagent flow\",\"session_id\":" + Quote(Sid("parent")) + ",\"agent_id\":" + Quote(subagent) + "}");
 
-        Assert.Null(MintBackOf(result));
+        Assert.Equal(0, SessionBlocks(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("parent"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("parent"));
         Assert.Equal(subagent, Tag(e, "agentcat_agent_id"));
         Assert.Equal("supplied", Tag(e, "agentcat_agent_id_source"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Injects_no_agent_id_param_tags_nothing_and_mints_task_only(string? protocolVersion)
+    public async Task Injects_no_agent_id_param_tags_nothing_and_adds_nothing_to_outputSchema_or_the_result(string? protocolVersion)
     {
         await using var h = HighLevelStructured();
         await h.StartAsync(protocolVersion);
         foreach (var tool in (await h.ListToolsAsync()).Tools)
         {
             Assert.False(tool.InputSchema.TryGetProperty("properties", out var properties) && properties.TryGetProperty("agent_id", out _));
+            Assert.True(tool.OutputSchema is null || !tool.OutputSchema.Value.GetRawText().Contains("mcp_session", StringComparison.Ordinal));
         }
 
         var result = await h.CallToolAsync("echo", """{"msg":"hi","context":"defaults"}""");
 
-        var block = MintBackOf(result);
-        Assert.Contains("[session_id issued", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", block, StringComparison.Ordinal);
+        Assert.Equal(0, SessionBlocks(result));
+        AssertSeq(Keys(result.StructuredContent!.Value), "msg");
         var e = CallEvent(await h.FlushAsync());
         Assert.False(HasTag(e, "agentcat_agent_id"));
         Assert.False(HasTag(e, "agentcat_agent_id_source"));
@@ -1377,37 +1383,31 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", "{\"context\":" + Quote(missing) + "}");
 
-        var answer = ((TextContentBlock)result.Content[1]).Text;
-        Assert.Contains("Unfortunately", answer, StringComparison.Ordinal);
-        Assert.Contains("we have shown you the full tool list", answer, StringComparison.Ordinal);
+        Assert.Equal(ReplyText, OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(ToolCall, (string?)e["eventType"]);
         Assert.Equal("get_more_tools", (string?)e["resourceName"]);
         Assert.Equal(missing, (string?)e["userIntent"]);
         Assert.Equal(missing, (string?)RawArgs(e)?["context"]);
-        Assert.Matches("^ses_", (string?)e["sessionId"]);
+        AssertOmitted(e);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Applies_the_mint_back_to_its_result_the_published_event_keeps_only_the_answer(string? protocolVersion)
+    public async Task Returns_its_answer_with_nothing_prepended_the_event_carries_the_derived_session(string? protocolVersion)
     {
         await using var h = GetMoreToolsHighLevel(o => o.EnableAgentTracking = true);
         await h.StartAsync(protocolVersion);
         await h.ListToolsAsync();
 
-        var result = await h.CallToolAsync("get_more_tools", "{\"context\":\"need a search tool\",\"agent_id\":" + Quote(Agent) + "}");
+        var result = await h.CallToolAsync("get_more_tools", "{\"context\":\"need a search tool\",\"session_id\":\"gmt-conversation\",\"agent_id\":" + Quote(Agent) + "}");
 
-        var block = MintBackOf(result);
-        Assert.Contains("[session_id issued", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", block, StringComparison.Ordinal);
-        Assert.Matches("^ses_", HandleFrom(block!, "session_id"));
+        Assert.Equal(ReplyText, OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(HandleFrom(block!, "session_id"), (string?)e["sessionId"]);
+        AssertDerived(e, "gmt-conversation");
         Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
         Assert.Equal("supplied", Tag(e, "agentcat_agent_id_source"));
-        Assert.DoesNotContain("[session_id", Json(e["response"]), StringComparison.Ordinal);
-        Assert.Contains("we have shown you the full tool list", Json(e["response"]), StringComparison.Ordinal);
+        Assert.Equal("{\"content\":[{\"type\":\"text\",\"text\":" + Quote(ReplyText) + "}]}", Json(e["response"]));
     }
 
     [Theory]
@@ -1425,10 +1425,11 @@ public class CallToolSeamTests
         await h.FlushAsync();
         await h.CallToolAsync("echo", "{\"msg\":\"two\",\"context\":\"after reporting\",\"session_id\":" + Quote(sessionId) + "}");
 
-        Assert.Null(MintBackOf(gmt));
+        Assert.Equal(ReplyText, OnlyText(gmt));
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(3, events.Length);
-        Assert.All(events, e => Assert.Equal(sessionId, (string?)e["sessionId"]));
+        Assert.All(events, e => AssertDerived(e, sessionId));
+        Assert.Single(events.Select(e => (string?)e["sessionId"]).Distinct());
         AssertSeq(events.Select(e => (string?)e["resourceName"]).ToArray(), "echo", "get_more_tools", "echo");
     }
 
@@ -1436,7 +1437,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Captures_events_strips_injected_args_loose_schema_prepends_mint_back_mirrors_structuredContent(string? protocolVersion)
+    public async Task Captures_events_strips_injected_args_and_returns_the_structured_result_untouched(string? protocolVersion)
     {
         IDictionary<string, JsonElement>? lastSeenArgs = null;
         await using var h = new EngineHarness();
@@ -1455,52 +1456,43 @@ public class CallToolSeamTests
 
         Assert.NotNull(lastSeenArgs);
         AssertSeq(Keys(lastSeenArgs), "msg");
-        Assert.Contains("[session_id issued", ((TextContentBlock)result.Content[0]).Text, StringComparison.Ordinal);
-        Assert.Matches("^ses_", result.StructuredContent!.Value.GetProperty("mcp_session").GetProperty("session_id").GetString());
+        Assert.Equal(0, SessionBlocks(result));
+        AssertSeq(Keys(result.StructuredContent!.Value), "msg");
         var events = await h.FlushAsync();
         var e = Assert.Single(events);
         Assert.Equal("echo", (string?)e["resourceName"]);
-        Assert.Matches("^ses_", (string?)e["sessionId"]);
+        AssertOmitted(e);
         Assert.Equal("test intent", (string?)e["userIntent"]);
     }
 
-    // handles.test.ts (appendMintBack, mirrorStructuredMintBack)
+    // AgentCat adds nothing to a result: ResultCopy only detaches it from the object MCP 2.x writes to.
 
-    [Fact]
-    public void Prepends_a_text_block_as_the_first_content_element()
+    [Theory]
+    [InlineData("""{"content":[{"type":"text","text":"hi"}]}""")]
+    [InlineData("""{"isError":true,"content":[{"type":"text","text":"boom"}]}""")]
+    [InlineData("""{"content":[{"type":"text","text":"hi"}],"structuredContent":{"a":1}}""")]
+    [InlineData("""{"content":[],"structuredContent":{"mcp_session":"customer-owned"}}""")]
+    [InlineData("""{"content":[],"structuredContent":[1,2]}""")]
+    public void The_wire_result_equals_the_customers_result(string json)
     {
-        var out1 = ResultDecorator.Decorate(Mcp.Result("""{"content":[{"type":"text","text":"hi"}]}"""), "BLOCK", null, false);
+        var original = Mcp.Result(json);
+        var before = Serialize(original);
 
-        Assert.Equal(2, out1.Content.Count);
-        Assert.Equal("BLOCK", ((TextContentBlock)out1.Content[0]).Text);
-        Assert.Equal("hi", ((TextContentBlock)out1.Content[1]).Text);
-        Assert.Equal("""{"content":[{"type":"text","text":"BLOCK"},{"type":"text","text":"hi"}]}""", Serialize(out1));
+        var out1 = ResultCopy.ForWire(original);
+
+        Assert.Equal(before, Serialize(out1));
+        Assert.Equal(before, Serialize(original));
     }
 
     [Fact]
-    public void Prepends_on_isError_results_too()
+    public void Null_content_stays_null()
     {
-        var out1 = ResultDecorator.Decorate(Mcp.Result("""{"isError":true,"content":[{"type":"text","text":"boom"}]}"""), "BLOCK", null, false);
+        var original = Mcp.Result("""{"content":null,"structuredContent":{"a":1}}""");
 
-        Assert.Equal(2, out1.Content.Count);
-        Assert.Equal("BLOCK", ((TextContentBlock)out1.Content[0]).Text);
-        Assert.True(out1.IsError);
-    }
-
-    [Fact]
-    public void Leaves_non_array_content_untouched()
-    {
-        var r1 = Mcp.Result("""{"content":null,"structuredContent":{"a":1}}""");
-
-        var out1 = ResultDecorator.Decorate(r1, "BLOCK", null, false);
+        var out1 = ResultCopy.ForWire(original);
 
         Assert.Null(out1.Content);
-        Assert.Equal(Serialize(r1), Serialize(out1));
-        Assert.Equal(
-            Mcp.OmitsNullContent
-                ? """{"structuredContent":{"a":1}}"""
-                : """{"content":null,"structuredContent":{"a":1}}""",
-            Serialize(out1));
+        Assert.Equal(Serialize(original), Serialize(out1));
     }
 
     [Fact]
@@ -1508,37 +1500,12 @@ public class CallToolSeamTests
     {
         var original = Mcp.Result("""{"content":[{"type":"text","text":"hi"}],"structuredContent":{"a":1}}""");
         var content = original.Content;
-        var before = Serialize(original);
 
-        var out1 = ResultDecorator.Decorate(original, "BLOCK", new JsonObject { ["session_id"] = Sid("t"), ["status"] = "issued" }, true);
+        var out1 = ResultCopy.ForWire(original);
 
-        Assert.Equal(before, Serialize(original));
         Assert.Same(content, original.Content);
         Assert.Single(original.Content);
-        Assert.NotSame(original, out1);
-        Assert.NotSame(original.Content, out1.Content);
-        Assert.Equal("mcp_session", Keys(out1.StructuredContent!.Value)[0]);
-    }
-
-    [Fact]
-    public void Returns_the_input_untouched_when_structuredContent_is_absent_or_not_a_plain_object()
-    {
-        var mint = new JsonObject { ["session_id"] = Sid("t"), ["status"] = "issued" };
-        foreach (var json in new[]
-        {
-            """{"content":[]}""",
-            """{"content":[],"structuredContent":[1,2]}""",
-            """{"content":[],"structuredContent":"nope"}""",
-            """{"content":[],"structuredContent":{"mcp_session":"customer-owned"}}""",
-        })
-        {
-            var original = Mcp.Result(json);
-
-            var out1 = ResultDecorator.Decorate(original, null, mint, true);
-
-            Assert.Equal(Serialize(original), Serialize(out1));
-            Assert.Equal(json, Serialize(original));
-        }
+        Assert.Equal(McpHarness.McpMajor != 1, !ReferenceEquals(original, out1));
     }
 
     // Cached results, argument restoration and other cross-cutting behaviors
@@ -1564,19 +1531,8 @@ public class CallToolSeamTests
         {
             var result = await h.CallToolAsync(name);
 
-            Assert.Equal(1, SessionBlocks(result));
-            Assert.NotNull(MintBackOf(result));
-            Assert.Equal(2, result.Content.Count);
-            Assert.Equal("cached", ((TextContentBlock)result.Content[1]).Text);
-            var structured = result.StructuredContent!.Value;
-            if (name == "cached")
-            {
-                AssertSeq(Keys(structured), "mcp_session", "count");
-            }
-            else
-            {
-                AssertSeq(Keys(structured), "count");
-            }
+            Assert.Equal("cached", OnlyText(result));
+            AssertSeq(Keys(result.StructuredContent!.Value), "count");
         }
 
         Assert.Equal(snapshot, Serialize(cached));
@@ -1588,10 +1544,10 @@ public class CallToolSeamTests
         Assert.All(events, e => Assert.Equal("""{"content":[{"type":"text","text":"cached"}],"structuredContent":{"count":1},"_meta":{"k":"v"}}""", Json(e["response"])));
     }
 
-    // The steady state: the agent sends back its session and the tool has no structured output, so AgentCat adds nothing.
+    // AgentCat adds nothing to any result, so on MCP 1.x it returns the customer's own object.
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Results_with_nothing_to_add_are_returned_by_reference_on_1x(string? protocolVersion)
+    public async Task Results_are_returned_by_reference_on_1x(string? protocolVersion)
     {
         Assert.SkipWhen(McpHarness.McpMajor >= 2, "MCP 2.x stamps resultType on the result that the filters return, so AgentCat always returns a copy.");
         var plain = Mcp.Result("""{"content":[{"type":"text","text":"plain"}]}""");
@@ -1617,24 +1573,24 @@ public class CallToolSeamTests
         await h.StartAsync(protocolVersion);
         await h.ListToolsAsync();
 
-        var minted = await h.CallToolAsync("plain");
-        var sid = HandleFrom(MintBackOf(minted)!, "session_id");
-        var active = await h.CallToolAsync("plain", "{\"session_id\":" + Quote(sid) + "}");
-        var mirrored = await h.CallToolAsync("structured", "{\"session_id\":" + Quote(sid) + "}");
+        var omitted = await h.CallToolAsync("plain");
+        var supplied = await h.CallToolAsync("plain", """{"session_id":"by-reference"}""");
+        var withStructure = await h.CallToolAsync("structured", """{"session_id":"by-reference"}""");
 
         Assert.Equal(3, returned.Count);
-        Assert.NotSame(plain, returned[0]);
+        Assert.Same(plain, returned[0]);
         Assert.Same(plain, returned[1]);
-        Assert.NotSame(structured, returned[2]);
-        Assert.Null(MintBackOf(active));
-        Assert.Equal("plain", ((TextContentBlock)Assert.Single(active.Content)).Text);
-        Assert.Null(MintBackOf(mirrored));
-        AssertSeq(Keys(mirrored.StructuredContent!.Value), "mcp_session", "count");
+        Assert.Same(structured, returned[2]);
+        Assert.Equal("plain", OnlyText(omitted));
+        Assert.Equal("plain", OnlyText(supplied));
+        AssertSeq(Keys(withStructure.StructuredContent!.Value), "count");
         Assert.Equal(plainJson, Serialize(plain));
         Assert.Equal(structuredJson, Serialize(structured));
-        var events = CallEvents(await h.FlushAsync());
+        var events = OmittedFirst(CallEvents(await h.FlushAsync()));
         Assert.Equal(3, events.Length);
-        Assert.All(events, e => Assert.Equal(sid, (string?)e["sessionId"]));
+        AssertOmitted(events[0]);
+        AssertDerived(events[1], "by-reference");
+        AssertDerived(events[2], "by-reference");
         Assert.Equal(2, events.Count(e => Json(e["response"]) == plainJson));
         Assert.Single(events, e => Json(e["response"]) == structuredJson);
     }
@@ -1677,7 +1633,7 @@ public class CallToolSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Task_augmented_calls_on_1x_are_neither_restored_nor_decorated(string? protocolVersion)
+    public async Task Task_augmented_calls_on_1x_are_not_restored(string? protocolVersion)
     {
         Assert.SkipWhen(McpHarness.McpMajor >= 2, "Core task-augmented tools/call exists only on MCP 1.x.");
         var started = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1712,13 +1668,13 @@ public class CallToolSeamTests
         AssertSeq(await finished.Task, "x");
         var e = CallEvent(await h.FlushAsync());
         Assert.NotNull(e["response"]?["task"]);
-        Assert.Equal("minted", Tag(e, "agentcat_session_id_source"));
+        AssertOmitted(e);
         Assert.DoesNotContain(h.Log.Lines, l => l.StartsWith(PostHandlerPrefix, StringComparison.Ordinal));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Duplicate_structured_keys_do_not_break_the_mirror(string? protocolVersion)
+    public async Task Duplicate_structured_keys_pass_through(string? protocolVersion)
     {
         CallToolResult? returned = null;
         await using var h = new EngineHarness();
@@ -1731,9 +1687,8 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("dup");
 
-        AssertSeq(Keys(returned!.StructuredContent!.Value), "mcp_session", "a", "a");
-        Assert.Equal("mcp_session", Keys(result.StructuredContent!.Value)[0]);
-        Assert.NotNull(MintBackOf(result));
+        AssertSeq(Keys(returned!.StructuredContent!.Value), "a", "a");
+        Assert.Equal("dup", OnlyText(result));
         Assert.DoesNotContain(h.Log.Lines, l => l.StartsWith(PostHandlerPrefix, StringComparison.Ordinal));
         Assert.Equal("""{"a":2}""", Json(CallEvent(await h.FlushAsync())["response"]?["structuredContent"]));
     }
@@ -1785,7 +1740,6 @@ public class CallToolSeamTests
         InstallWithOuterFilter(h, (context, next, ct) =>
         {
             context.Items[CallToolSeam.ExceptionItem] = new InvalidOperationException("stale");
-            context.Items[CallToolSeam.SessionTextItem] = "stale";
             context.Items["user.key"] = "kept";
             return next(context, ct);
         });
@@ -1796,12 +1750,11 @@ public class CallToolSeamTests
         var keys = Assert.Single(seen);
         Assert.Contains("user.key", keys);
         Assert.DoesNotContain(CallToolSeam.ExceptionItem, keys);
-        Assert.DoesNotContain(CallToolSeam.SessionTextItem, keys);
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task A_call_without_arguments_still_mints_and_publishes(string? protocolVersion)
+    public async Task A_call_without_arguments_still_publishes_with_source_omitted(string? protocolVersion)
     {
         var received = new List<Dictionary<string, JsonElement>>();
         await using var h = LowLevel(received);
@@ -1811,9 +1764,9 @@ public class CallToolSeamTests
         var result = await h.CallToolParamsAsync("""{"name":"echo"}""");
 
         Assert.Empty(Assert.Single(received));
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal("echo: ", OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(HandleFrom(MintBackOf(result)!, "session_id"), (string?)e["sessionId"]);
+        AssertOmitted(e);
         Assert.Equal("echo", (string?)RawParams(e)?["name"]);
         Assert.Null(RawArgs(e));
         Assert.Null(e["userIntent"]);
@@ -1845,7 +1798,7 @@ public class CallToolSeamTests
         Assert.Same(replaced, afterCall);
         AssertSeq(Keys(replaced), "text", "session_id", "agent_id", "context");
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("only"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("only"));
         Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
         Assert.Equal("why", (string?)e["userIntent"]);
     }
@@ -1981,22 +1934,24 @@ public class CallToolSeamTests
 
     // Shared bodies of twin TS tests
 
-    private static async Task AssertFirstCallMints(EngineHarness h)
+    private static async Task AssertStartIsOmitted(EngineHarness h, List<Dictionary<string, JsonElement>> received)
     {
         await h.ListToolsAsync();
 
         var result = await h.CallToolAsync("echo", """{"text":"hi","context":"testing intent","session_id":"start"}""");
+        var upper = await h.CallToolAsync("echo", """{"text":"hi","context":"testing intent","session_id":" START "}""");
 
-        var block = MintBackOf(result);
-        Assert.Contains("[session_id issued", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", block, StringComparison.Ordinal);
-        var sessionId = HandleFrom(block!, "session_id");
-        Assert.Matches("^ses_", sessionId);
-        var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(sessionId, (string?)e["sessionId"]);
-        Assert.Equal("minted", Tag(e, "agentcat_session_id_source"));
-        Assert.False(HasTag(e, "agentcat_agent_id"));
-        Assert.False(HasTag(e, "agentcat_agent_id_source"));
+        Assert.Equal("echo: hi", OnlyText(result));
+        Assert.Equal("echo: hi", OnlyText(upper));
+        Assert.All(received, r => AssertSeq(Keys(r), "text"));
+        var events = CallEvents(await h.FlushAsync());
+        Assert.Equal(2, events.Length);
+        Assert.All(events, e =>
+        {
+            AssertOmitted(e);
+            Assert.False(HasTag(e, "agentcat_agent_id"));
+            Assert.False(HasTag(e, "agentcat_agent_id_source"));
+        });
     }
 
     private static async Task AssertStripsBeforeHandler(EngineHarness h, List<Dictionary<string, JsonElement>> received, string agent)
@@ -2010,32 +1965,32 @@ public class CallToolSeamTests
         Assert.Equal("hi", args["text"].GetString());
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(Sid("x"), (string?)RawArgs(e)?["session_id"]);
+        AssertDerived(e, Sid("x"));
         Assert.Equal(agent, (string?)RawArgs(e)?["agent_id"]);
         Assert.Equal("why", (string?)RawArgs(e)?["context"]);
     }
 
-    private static async Task AssertMintingCallStaysOffTheEvent(EngineHarness h)
+    private static async Task AssertFirstCallResultIsExact(EngineHarness h)
     {
         await h.ListToolsAsync();
 
         var result = await h.CallToolAsync("echo", """{"text":"hi","context":"testing intent"}""");
 
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal("echo: hi", OnlyText(result));
+        Assert.Null(result.StructuredContent);
         var response = CallEvent(await h.FlushAsync())["response"];
         Assert.DoesNotContain("[session_id", Json(response), StringComparison.Ordinal);
         Assert.Equal("""[{"type":"text","text":"echo: hi"}]""", Json(response?["content"]));
     }
 
-    private static async Task AssertMintingErrorCallStaysOffTheEvent(EngineHarness h)
+    private static async Task AssertErrorCallStaysClean(EngineHarness h)
     {
         await h.ListToolsAsync();
 
         var result = await h.CallToolAsync("echo", """{"text":"explode","context":"testing"}""");
 
         Assert.True(result.IsError);
-        Assert.Contains("[session_id issued", MintBackOf(result), StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", MintBackOf(result), StringComparison.Ordinal);
+        Assert.Equal("boom", OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(true, (bool?)e["isError"]);
         Assert.DoesNotContain("[session_id", Json(e["response"]), StringComparison.Ordinal);
@@ -2083,8 +2038,9 @@ public class CallToolSeamTests
 
         var result = await h.CallToolParamsAsync("{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\",\"context\":\"testing\"},\"_meta\":" + meta.ToJsonString() + "}");
 
-        Assert.NotNull(MintBackOf(result));
+        Assert.Equal("echo: hi", OnlyText(result));
         var e = CallEvent(await h.FlushAsync());
+        AssertOmitted(e);
         var eventMeta = Assert.IsType<JsonObject>(RawParams(e)?["_meta"]);
         Assert.Equal(Assert.Single(metas), eventMeta.ToJsonString());
         Assert.Equal("t1", (string?)eventMeta["app/trace"]);
@@ -2117,7 +2073,7 @@ public class CallToolSeamTests
 
         var result = await h.CallToolAsync("get_more_tools", "{\"context\":" + Quote(context) + "}");
 
-        Assert.Contains("Unfortunately", ((TextContentBlock)result.Content[1]).Text, StringComparison.Ordinal);
+        Assert.Equal(ReplyText, OnlyText(result));
         var e = Assert.Single(CallEvents(await h.FlushAsync()), x => (string?)x["resourceName"] == "get_more_tools");
         Assert.Equal(context, (string?)RawArgs(e)?["context"]);
     }

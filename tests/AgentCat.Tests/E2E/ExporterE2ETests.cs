@@ -51,7 +51,7 @@ public class ExporterE2ETests
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.BaselineDefaults, host.Lane());
 
         await e2e.ListToolsAsync();
-        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"exported everywhere"}"""));
+        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"exported everywhere","session_id":"exported-conversation"}"""));
 
         // The flush waits for the exporter requests too.
         await e2e.AssertEventCountAsync(1);
@@ -83,7 +83,7 @@ public class ExporterE2ETests
         using var host = new FakeExporterHost();
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.BaselineDefaults, host.Lane(projectId: ""));
 
-        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"exported everywhere"}"""));
+        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"exported everywhere","session_id":"exported-conversation"}"""));
 
         await host.Server.WaitForRequestsAsync(RequestsPerExport, LaneInstance.EventBound);
         await e2e.AssertEventCountAsync(0);
@@ -125,7 +125,7 @@ public class ExporterE2ETests
             return new ValueTask<AgentCatEvent?>(e);
         }));
 
-        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"look up SECRET_TOKEN for the user"}"""));
+        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"look up SECRET_TOKEN for the user","session_id":"exported-conversation"}"""));
 
         await e2e.AssertEventCountAsync(1);
         var sent = e2e.Events[0];
@@ -169,7 +169,7 @@ public class ExporterE2ETests
         e2e.Api.Respond(500);
 
         var clock = Stopwatch.StartNew();
-        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"exported everywhere"}"""));
+        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"exported everywhere","session_id":"exported-conversation"}"""));
         await e2e.WaitForLogAsync(l => l.StartsWith(ExpectedLog.SentPrefix, StringComparison.Ordinal), LaneInstance.EventBound);
         var delivered = clock.Elapsed;
         var log = e2e.Log;

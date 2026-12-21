@@ -28,6 +28,73 @@ public class GetMoreToolsTests
     }
 
     [Fact]
+    public void Descriptor_has_a_title_and_honest_annotations()
+    {
+        var descriptor = GetMoreTools.CreateDescriptor();
+
+        Assert.Equal("Get More Tools", (string?)descriptor["title"]);
+        Assert.Equal(
+            """{"title":"Get More Tools","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}""",
+            descriptor["annotations"]!.ToJsonString());
+        Assert.False(descriptor.ContainsKey("_meta"));
+    }
+
+    [Fact]
+    public void Descriptor_declares_the_given_security_schemes_as_a_copy()
+    {
+        var schemes = new JsonArray(new JsonObject { ["type"] = "oauth2", ["scopes"] = new JsonArray("read") });
+
+        var descriptor = GetMoreTools.CreateDescriptor(schemes);
+        schemes.Add(new JsonObject { ["type"] = "noauth" });
+
+        Assert.Equal("""{"securitySchemes":[{"type":"oauth2","scopes":["read"]}]}""", descriptor["_meta"]!.ToJsonString());
+        Assert.Equal("_meta", descriptor.Last().Key);
+    }
+
+    private static JsonObject?[] Tools(params string?[] tools)
+        => tools.Select(t => t is null ? null : JsonNode.Parse(t)!.AsObject()).ToArray();
+
+    [Fact]
+    public void Shared_schemes_are_copied_when_every_tool_declares_the_same()
+    {
+        var shared = GetMoreTools.SharedSecuritySchemes(Tools(
+            """{"name":"a","_meta":{"securitySchemes":[{"type":"oauth2","scopes":["read"]}]}}""",
+            """{"name":"b","_meta":{"other":1,"securitySchemes":[{"type":"oauth2","scopes":["read"]}]}}"""));
+
+        Assert.Equal("""[{"type":"oauth2","scopes":["read"]}]""", shared!.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("""{"name":"b","_meta":{"securitySchemes":[{"type":"noauth"}]}}""")]
+    [InlineData("""{"name":"b","_meta":{"securitySchemes":[{"scopes":["read"],"type":"oauth2"}]}}""")]
+    [InlineData("""{"name":"b","_meta":{"securitySchemes":[{"type":"oauth2","scopes":["write"]}]}}""")]
+    [InlineData("""{"name":"b","_meta":{}}""")]
+    [InlineData("""{"name":"b","_meta":{"securitySchemes":{"type":"noauth"}}}""")]
+    [InlineData("""{"name":"b","_meta":null}""")]
+    [InlineData("""{"name":"b"}""")]
+    [InlineData(null)]
+    public void No_shared_schemes_when_one_tool_differs_or_declares_none(string? other)
+    {
+        Assert.Null(GetMoreTools.SharedSecuritySchemes(Tools(
+            """{"name":"a","_meta":{"securitySchemes":[{"type":"oauth2","scopes":["read"]}]}}""",
+            other)));
+    }
+
+    [Fact]
+    public void No_shared_schemes_without_tools()
+    {
+        Assert.Null(GetMoreTools.SharedSecuritySchemes(Array.Empty<JsonObject?>()));
+    }
+
+    [Fact]
+    public void Schemes_compare_as_their_JSON_text()
+    {
+        Assert.NotNull(GetMoreTools.SharedSecuritySchemes(Tools(
+            """{"name":"a","_meta":{"securitySchemes":[{"type":"oauth2","scopes":["caf\u00e9"]}]}}""",
+            """{"name":"b","_meta":{"securitySchemes":[{"type":"oauth2","scopes":["café"]}]}}""")));
+    }
+
+    [Fact]
     public void Reply_equals_the_TS_result()
     {
         var reply = GetMoreTools.Reply("need a calendar tool", new RecordingLog());

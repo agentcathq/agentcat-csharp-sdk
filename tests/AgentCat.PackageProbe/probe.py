@@ -156,7 +156,7 @@ def call_tool(executable, version, api, home, failures, processes):
             "protocolVersion": drive.PROTOCOL_VERSION, "capabilities": {},
             "clientInfo": {"name": "probe-driver", "version": "1.0.0"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": TOOL, "arguments": {"min": 1, "max": 100}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": TOOL, "arguments": {"min": 1, "max": 100, "session_id": "probe-conversation"}}},
     ]
     for frame in frames:
         process.stdin.write((json.dumps(frame) + "\n").encode())
@@ -167,10 +167,10 @@ def call_tool(executable, version, api, home, failures, processes):
     process.stdin.close()
     failures.equal(drive.wait_exit(process), 0, "exit code after stdin closed")
 
-    # A first call without a session_id gets AgentCat's session_id issuance text, not the tool result; the event keeps the
-    # tool's own response.
+    # The call gets the tool result as it is: AgentCat adds nothing to it.
     result = (responses.get(2) or {}).get("result") or {}
-    failures.check(drive.text_of(result), f"{TOOL}: the call returned no text: {result!r}")
+    returned = drive.text_of(result)
+    failures.check(returned is not None and len(returned) == 1 and returned[0].isdigit(), f"{TOOL}: the call returned {result!r}")
 
     requests, events = api.events()
     drive.check_requests(failures, requests, version)

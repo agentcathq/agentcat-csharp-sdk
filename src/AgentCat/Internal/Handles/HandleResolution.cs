@@ -6,12 +6,13 @@ internal enum SessionSource
 {
     Hook,
     Supplied,
-    Minted,
-    Invalid,
+    Omitted,
     Foreign,
 }
 
-internal sealed record HandleResolution(string SessionId, SessionSource SessionSource, bool HookMode, string? AgentId);
+// SessionKey is the conversation value the agent sent as session_id (source Supplied only). The pipeline derives the
+// session ID from it once the identify hook has settled, because the actor is part of the hash.
+internal sealed record HandleResolution(SessionSource SessionSource, string? SessionKey, bool HookMode, string? AgentId);
 
 internal static class SessionSourceExtensions
 {
@@ -19,8 +20,7 @@ internal static class SessionSourceExtensions
     {
         SessionSource.Hook => "hook",
         SessionSource.Supplied => "supplied",
-        SessionSource.Minted => "minted",
-        SessionSource.Invalid => "invalid",
+        SessionSource.Omitted => "omitted",
         SessionSource.Foreign => "foreign",
         _ => throw new ArgumentOutOfRangeException(nameof(source)),
     };

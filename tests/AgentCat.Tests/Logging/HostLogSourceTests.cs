@@ -65,7 +65,6 @@ public sealed class HostLogSourceTests
         ["TelemetryManager.cs: ExportFailedLine(name, message)"] = "failure",
         ["ToolListInjector.cs: \"WARN: Context injection failed for tool \\\"\""] = "WARN",
         ["ToolListInjector.cs: \"WARN: Handle injection failed for tool \\\"\""] = "WARN",
-        ["ToolListInjector.cs: \"WARN: Tool \\\"\" + toolName + \"\\\" already dec"] = "WARN",
         ["ToolListInjector.cs: \"WARN: Tool \\\"\" + toolName + \"\\\" already has"] = "WARN",
         ["ToolListInjector.cs: \"WARN: Tool \\\"\" + toolName + \"\\\" has complex"] = "WARN",
         ["ToolListInjector.cs: SessionIdConflict(toolName)"] = "ERROR",

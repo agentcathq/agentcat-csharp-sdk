@@ -21,49 +21,90 @@ public class E2ECaseTests
     private const string HostAProject = "proj_host_a";
     private const string HostBProject = "proj_host_b";
 
-    private static readonly string[] NotesStructuredKeys = { "mcp_session", "received" };
+    private static readonly string[] NotesStructuredKeys = { "received" };
 
     private static readonly string[] CustomCallIntents = { "publish with a session", "publish without a session" };
 
     // How long a concurrent test's calls wait inside a tool for each other.
     private static readonly TimeSpan OverlapBound = TimeSpan.FromSeconds(5);
 
-    // A session_id that is neither the start sentinel nor a well-formed ses_ value: the agent is told at content[0] and
-    // in the mcp_session mirror, the event has no session, and the tool never sees the argument.
+    // Any session_id is a conversation value: one shaped like a malformed ses_ ID is hashed like the rest. The result
+    // reaches the agent as the tool wrote it, and the tool never sees the argument.
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
-    public async Task Malformed_session_id_is_unrecognized_on_every_lane(string lane)
+    public async Task Any_session_id_value_is_a_conversation_value_on_every_lane(string lane)
     {
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.BaselineDefaults);
-        const string malformed = "ses_not-a-real-session";
-        var unrecognized = AgentFacingText.MintBackHeaderUnrecognized + "\n" + AgentFacingText.MintBackUnrecognizedBody;
+        const string value = "ses_not-a-real-session";
 
         await e2e.ListToolsAsync();
-        var structured = await e2e.CallToolAsync("structured", """{"msg":"malformed","context":"malformed structured","session_id":"ses_not-a-real-session"}""");
-        var strict = await e2e.CallToolAsync("strict", """{"msg":"malformed","context":"malformed strict","session_id":"ses_not-a-real-session"}""");
+        var structured = await e2e.CallToolAsync("structured", """{"msg":"any","context":"any structured","session_id":"ses_not-a-real-session"}""");
+        var strict = await e2e.CallToolAsync("strict", """{"msg":"any","context":"any strict","session_id":"ses_not-a-real-session"}""");
 
         E2EAssert.Succeeded(structured);
-        Assert.Equal(unrecognized, ToolResults.MintBackOf(structured));
-        Assert.Equal(unrecognized, ToolResults.Texts(structured)[0]);
-        var content = ToolResults.StructuredContent(structured)!;
-        Assert.Equal("mcp_session", content.First().Key);
-        Assert.Equal("""{"status":"unrecognized"}""", content["mcp_session"]!.ToJsonString());
-        Assert.Equal("malformed", (string?)content["echoed"]);
+        E2EAssert.Untouched(structured);
+        Assert.Equal("""{"echoed":"any"}""", ToolResults.StructuredContent(structured)!.ToJsonString());
         E2EAssert.Succeeded(strict);
-        Assert.Equal(new[] { unrecognized, "malformed" }, ToolResults.Texts(strict));
+        Assert.Equal("any", Assert.Single(ToolResults.Texts(strict)));
 
         await e2e.AssertEventCountAsync(2);
         Assert.All(e2e.Events, e =>
         {
-            Assert.True(e.Has("session_id"));
-            Assert.Null(e.SessionId);
-            Assert.Equal("invalid", e.Tag(WireNames.TagSessionSource));
-            Assert.Equal(malformed, e.Argument("session_id"));
-            Assert.NotNull(e.Response);
-            Assert.DoesNotContain("[session_id", e.Response.ToJsonString(), StringComparison.Ordinal);
+            E2EAssert.Derived(e, value);
+            Assert.Equal(value, e.Argument("session_id"));
         });
-        Assert.Equal("malformed structured", Assert.Single(e2e.Events, e => e.ResourceName == "structured").UserIntent);
-        Assert.Equal("malformed strict", Assert.Single(e2e.Events, e => e.ResourceName == "strict").UserIntent);
+        Assert.Single(e2e.Events.Select(e => e.SessionId).Distinct());
+        Assert.Equal("any structured", Assert.Single(e2e.Events, e => e.ResourceName == "structured").UserIntent);
+        Assert.Equal("any strict", Assert.Single(e2e.Events, e => e.ResourceName == "strict").UserIntent);
+    }
+
+    // No value of an injected parameter keeps a call from the tool: the server does not check arguments against the
+    // listed schema (minLength 8 included), and AgentCat strips the parameters whatever their type. A short value and a
+    // number are conversation values; "start", "" and a missing session_id are omitted. agent_id and context may be
+    // missing or not strings. The strict tool fails on any argument besides msg, so its text proves the stripping.
+    [Theory]
+    [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
+    public async Task No_injected_parameter_value_keeps_a_call_from_the_tool_on_every_lane(string lane)
+    {
+        await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.AgentTrackingOmitted);
+        const string agent = "\"agent_id\":\"model|harness|k3n9x\",\"context\":\"injected value check\"";
+        var cases = new (string Msg, string Arguments, string? Derived)[]
+        {
+            ("short", "{\"msg\":\"short\",\"session_id\":\"abc\"," + agent + "}", "abc"),
+            ("number", "{\"msg\":\"number\",\"session_id\":1766361600," + agent + "}", "1766361600"),
+            ("start", "{\"msg\":\"start\",\"session_id\":\"start\"," + agent + "}", null),
+            ("empty", "{\"msg\":\"empty\",\"session_id\":\"\"," + agent + "}", null),
+            ("missing", "{\"msg\":\"missing\"," + agent + "}", null),
+            ("no-agent-no-context", "{\"msg\":\"no-agent-no-context\",\"session_id\":\"abc\"}", "abc"),
+            ("non-string-agent-context", "{\"msg\":\"non-string-agent-context\",\"session_id\":\"abc\",\"agent_id\":42,\"context\":{\"why\":7}}", "abc"),
+        };
+
+        await e2e.ListToolsAsync();
+        foreach (var (msg, arguments, _) in cases)
+        {
+            var result = await e2e.CallToolAsync("strict", arguments);
+            E2EAssert.Succeeded(result);
+            E2EAssert.Untouched(result);
+            Assert.Equal(msg, Assert.Single(ToolResults.Texts(result)));
+        }
+
+        await e2e.AssertEventCountAsync(cases.Length);
+        foreach (var (msg, _, derived) in cases)
+        {
+            var e = Assert.Single(e2e.Events, e => e.Argument("msg") == msg);
+            Assert.Equal("strict", e.ResourceName);
+            if (derived is null)
+            {
+                E2EAssert.Omitted(e);
+            }
+            else
+            {
+                E2EAssert.Derived(e, derived);
+            }
+        }
+
+        Assert.Equal("injected value check", Assert.Single(e2e.Events, e => e.Argument("msg") == "short").UserIntent);
+        Assert.Null(Assert.Single(e2e.Events, e => e.Argument("msg") == "no-agent-no-context").UserIntent);
     }
 
     // The Mcp-Session-Id of a stateful HTTP session is the transport's: the event carries it as parameters.extra.sessionId
@@ -77,24 +118,22 @@ public class E2ECaseTests
         Assert.False(string.IsNullOrEmpty(transportSession));
 
         await e2e.ListToolsAsync();
-        var first = await e2e.CallToolAsync("transport", """{"context":"transport session","session_id":"start"}""");
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(first)!, "session_id"));
+        const string conversation = "transport-conversation";
+        var first = await e2e.CallToolAsync("transport", """{"context":"transport session","session_id":"transport-conversation"}""");
         Assert.Equal(transportSession, ToolResults.ToolText(first));
-        var second = await e2e.CallToolAsync("transport", """{"context":"transport session again","session_id":""" + "\"" + sessionId + "\"}");
+        var second = await e2e.CallToolAsync("transport", """{"context":"transport session again","session_id":"transport-conversation"}""");
         Assert.Equal(transportSession, ToolResults.ToolText(second));
         var unhandled = await e2e.CallToolAsync("echo", """{"msg":"no handle","context":"no session argument"}""");
-        var unhandledSession = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(unhandled)!, "session_id"));
+        E2EAssert.Untouched(unhandled);
 
         await e2e.AssertEventCountAsync(3);
         Assert.All(e2e.Events, e =>
         {
-            E2EAssert.SessionId(e.SessionId);
             Assert.NotEqual(transportSession, e.SessionId);
             Assert.Equal(transportSession, (string?)e.Extra?["sessionId"]);
         });
-        Assert.Equal(2, e2e.Events.Count(e => e.SessionId == sessionId));
-        Assert.Equal(unhandledSession, Assert.Single(e2e.Events, e => e.ResourceName == "echo").SessionId);
-        Assert.NotEqual(sessionId, unhandledSession);
+        Assert.All(e2e.Events.Where(e => e.ResourceName == "transport"), e => E2EAssert.Derived(e, conversation));
+        E2EAssert.Omitted(Assert.Single(e2e.Events, e => e.ResourceName == "echo"));
     }
 
     // One stateful server, three sessions whose calls interleave: every event carries the client of its own session,
@@ -121,25 +160,22 @@ public class E2ECaseTests
         Assert.All(transportSessions, s => Assert.False(string.IsNullOrEmpty(s)));
         Assert.Equal(names.Length, transportSessions.Distinct().Count());
 
-        var minted = await Task.WhenAll(names.Select(async (name, i) =>
-        {
-            var result = await e2e.CallToolAsync("echo", Arguments(name + "-0", name + " opens", "start"), clients[i]);
-            return E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(result)!, "session_id"));
-        }));
-        Assert.Equal(names.Length, minted.Distinct().Count());
+        var conversations = names.Select(name => name + "-conversation").ToArray();
+        var opened = await Task.WhenAll(names.Select((name, i) => e2e.CallToolAsync("echo", Arguments(name + "-0", name + " opens", conversations[i]), clients[i])));
+        Assert.All(opened, E2EAssert.Untouched);
         var calls = new List<Task<CallToolResult>>();
         for (var round = 1; round < rounds; round++)
         {
             for (var i = 0; i < names.Length; i++)
             {
-                calls.Add(e2e.CallToolAsync("loose", Arguments(names[i] + "-" + round, names[i] + " round " + round, minted[i]), clients[i]));
+                calls.Add(e2e.CallToolAsync("loose", Arguments(names[i] + "-" + round, names[i] + " round " + round, conversations[i]), clients[i]));
             }
         }
 
         var results = await Task.WhenAll(calls);
         Assert.True(gate.Reached, "The " + gate.Participants + " loose calls were never inside the tool at once.");
         Assert.All(results, E2EAssert.Succeeded);
-        Assert.All(results, r => Assert.Null(ToolResults.MintBackOf(r)));
+        Assert.All(results, E2EAssert.Untouched);
 
         await e2e.AssertEventCountAsync(names.Length * rounds);
         for (var i = 0; i < names.Length; i++)
@@ -151,17 +187,19 @@ public class E2ECaseTests
             {
                 Assert.Equal(name, e.ClientName);
                 Assert.Equal("2." + i, e.ClientVersion);
-                Assert.Equal(minted[i], e.SessionId);
+                E2EAssert.Derived(e, conversations[i]);
                 Assert.Equal(transportSessions[i], (string?)e.Extra?["sessionId"]);
                 Assert.StartsWith(name + " ", e.UserIntent, StringComparison.Ordinal);
             });
         }
+
+        Assert.Equal(names.Length, e2e.Events.Select(e => e.SessionId).Distinct().Count());
     }
 
     // ConfigureSessionOptions adds a tool that declares its own context to the requests of some clients only. The
     // listings the tracker has seen lack it, so its first calls miss the registry: AgentCat rebuilds from that request's
-    // options, the tool keeps its context, the injected session_id is stripped, and its result gets the mcp_session
-    // mirror its output schema declares. The calls of several clients are all inside the tools at once.
+    // options, the tool keeps its context, the injected session_id is stripped, and its structured result and output
+    // schema stay as the tool declares them. The calls of several clients are all inside the tools at once.
     [Theory]
     [MemberData(nameof(LaneData.StatelessLanes), MemberType = typeof(LaneData))]
     public async Task Per_request_tool_sets_keep_their_own_arguments(string lane)
@@ -201,29 +239,25 @@ public class E2ECaseTests
             {
                 var msg = "note-" + i + "-" + j;
                 var context = "notes intent " + i + "-" + j;
-                noteCalls.Add((msg, context, e2e.CallToolAsync(NotesTools.Name, Arguments(msg, context, "start"), noteTakers[i])));
+                noteCalls.Add((msg, context, e2e.CallToolAsync(NotesTools.Name, Arguments(msg, context, "conversation-" + msg), noteTakers[i])));
             }
 
             var looseMsg = "plain-" + j;
-            looseCalls.Add((looseMsg, e2e.CallToolAsync("loose", Arguments(looseMsg, "plain intent " + j, "start"), plain)));
+            looseCalls.Add((looseMsg, e2e.CallToolAsync("loose", Arguments(looseMsg, "plain intent " + j, "conversation-" + looseMsg), plain)));
         }
 
         await Task.WhenAll(noteCalls.Select(c => c.Call).Concat(looseCalls.Select(c => c.Call)));
         Assert.True(gate.Reached, "The " + gate.Participants + " calls were never inside the tools at once.");
 
-        var minted = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (msg, context, call) in noteCalls)
         {
             var result = await call;
             E2EAssert.Succeeded(result);
-            var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(result)!, "session_id"));
-            minted[msg] = sessionId;
+            E2EAssert.Untouched(result);
             var received = "{\"msg\":\"" + msg + "\",\"context\":\"" + context + "\"}";
             Assert.Equal(received, (string?)JsonNode.Parse(ToolResults.ToolText(result))?["received"]);
             var structured = ToolResults.StructuredContent(result)!;
             Assert.Equal(NotesStructuredKeys, structured.Select(p => p.Key));
-            Assert.Equal(sessionId, (string?)structured["mcp_session"]!["session_id"]);
-            Assert.Equal("issued", (string?)structured["mcp_session"]!["status"]);
             Assert.Equal(received, (string?)structured["received"]);
         }
 
@@ -234,19 +268,19 @@ public class E2ECaseTests
             Assert.Equal("{\"msg\":\"" + msg + "\"}", ToolResults.ToolText(result));
         }
 
-        Assert.Equal(noteCalls.Count, minted.Values.Distinct().Count());
         await e2e.AssertEventCountAsync(noteCalls.Count + looseCalls.Count);
         foreach (var (msg, context, _) in noteCalls)
         {
             var e = Assert.Single(e2e.Events, x => x.Argument("msg") == msg);
             Assert.Equal(NotesTools.Name, e.ResourceName);
             Assert.Equal(context, e.UserIntent);
-            Assert.Equal(minted[msg], e.SessionId);
-            Assert.Equal("minted", e.Tag(WireNames.TagSessionSource));
-            Assert.Equal("start", e.Argument("session_id"));
+            E2EAssert.Derived(e, "conversation-" + msg);
+            Assert.Equal("conversation-" + msg, e.Argument("session_id"));
             Assert.NotNull(e.Response);
             Assert.DoesNotContain("mcp_session", e.Response.ToJsonString(), StringComparison.Ordinal);
         }
+
+        Assert.Equal(noteCalls.Count + looseCalls.Count, e2e.Events.Select(e => e.SessionId).Distinct().Count());
 
         // Concurrent misses rebuild at once, and only the first adds the tool.
         Assert.Single(e2e.Log, l => l == ExpectedLog.Rebuilt);
@@ -256,7 +290,7 @@ public class E2ECaseTests
         var properties = ToolResults.InputSchema(listed)["properties"]!.AsObject();
         Assert.Equal(NotesContextDescription, (string?)properties["context"]?["description"]);
         Assert.NotNull(properties["session_id"]);
-        Assert.NotNull(ToolResults.OutputSchema(listed)?["properties"]?["mcp_session"]);
+        Assert.Null(ToolResults.OutputSchema(listed)?["properties"]?["mcp_session"]);
     }
 
     // A tool publishes a custom event through the McpServer it was given. On the stateless lanes that server's options
@@ -362,39 +396,37 @@ public class E2ECaseTests
         {
             var msg = "m" + i;
             var intent = "concurrent intent " + i;
-            var session = i % 2 == 0 ? ToolResults.Sid("concurrent" + i.ToString("D2", CultureInfo.InvariantCulture)) : "start";
+            var session = i % 2 == 0 ? "concurrent-" + i.ToString("D2", CultureInfo.InvariantCulture) : "start";
             return (Msg: msg, Intent: intent, Session: session, Call: e2e.CallToolAsync("loose", Arguments(msg, intent, session), clients[i % clients.Count]));
         }).ToArray();
         await Task.WhenAll(calls.Select(c => c.Call));
         Assert.True(gate.Reached, "No " + gate.Participants + " loose calls were inside the tool at once.");
 
-        var sessions = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (msg, _, session, call) in calls)
+        foreach (var (msg, _, _, call) in calls)
         {
             var result = await call;
             E2EAssert.Succeeded(result);
+            E2EAssert.Untouched(result);
             Assert.Equal("{\"msg\":\"" + msg + "\"}", ToolResults.ToolText(result));
-            if (session == "start")
-            {
-                sessions[msg] = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(result)!, "session_id"));
-            }
-            else
-            {
-                Assert.Null(ToolResults.MintBackOf(result));
-                sessions[msg] = session;
-            }
         }
 
-        Assert.Equal(count, sessions.Values.Distinct().Count());
         await e2e.AssertEventCountAsync(count);
         Assert.Equal(count, e2e.Events.Select(e => e.UserIntent).Distinct().Count());
         foreach (var (msg, intent, session, _) in calls)
         {
             var e = Assert.Single(e2e.Events, x => x.Argument("msg") == msg);
             Assert.Equal(intent, e.UserIntent);
-            Assert.Equal(sessions[msg], e.SessionId);
-            Assert.Equal(session == "start" ? "minted" : "supplied", e.Tag(WireNames.TagSessionSource));
+            if (session == "start")
+            {
+                E2EAssert.Omitted(e);
+            }
+            else
+            {
+                E2EAssert.Derived(e, session);
+            }
         }
+
+        Assert.Equal(count / 2, e2e.Events.Where(e => e.SessionId is not null).Select(e => e.SessionId).Distinct().Count());
 
         Assert.Single(e2e.Log, l => l.StartsWith(ExpectedLog.SetupStartedPrefix, StringComparison.Ordinal));
         Assert.Single(e2e.Log, l => l.StartsWith(ExpectedLog.SetupCompletePrefix, StringComparison.Ordinal));

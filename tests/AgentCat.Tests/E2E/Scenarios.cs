@@ -13,13 +13,13 @@ internal static class Scenarios
     internal const string ReportMissingCall = "report-missing-call";
     internal const string ContextOff = "context-off";
     internal const string ContextCustomDescription = "context-custom-description";
-    internal const string AgentTrackingMint = "agent-tracking-mint";
+    internal const string AgentTrackingOmitted = "agent-tracking-omitted";
     internal const string AgentTrackingSupplied = "agent-tracking-supplied";
     internal const string AgentTrackingXHook = "agent-tracking-x-hook";
     internal const string TaskHookDeterministic = "task-hook-deterministic";
     internal const string TaskHookNull = "task-hook-null";
     internal const string TaskSuppliedContinuity = "task-supplied-continuity";
-    internal const string MintBackStructuredMirror = "mint-back-structured-mirror";
+    internal const string StructuredResultUntouched = "structured-result-untouched";
     internal const string StrictSchemaInjection = "strict-schema-injection";
     internal const string StripProofLoose = "strip-proof-loose";
     internal const string ErrorPath = "error-path";
@@ -59,13 +59,13 @@ internal static class Scenarios
         ReportMissingCall,
         ContextOff,
         ContextCustomDescription,
-        AgentTrackingMint,
+        AgentTrackingOmitted,
         AgentTrackingSupplied,
         AgentTrackingXHook,
         TaskHookDeterministic,
         TaskHookNull,
         TaskSuppliedContinuity,
-        MintBackStructuredMirror,
+        StructuredResultUntouched,
         StrictSchemaInjection,
         StripProofLoose,
         ErrorPath,
@@ -93,7 +93,7 @@ internal static class Scenarios
             case ContextCustomDescription:
                 options.CustomContextDescription = CustomContextDescriptionValue;
                 break;
-            case AgentTrackingMint:
+            case AgentTrackingOmitted:
             case AgentTrackingSupplied:
                 options.EnableAgentTracking = true;
                 break;
@@ -129,7 +129,7 @@ internal static class Scenarios
             case BaselineDefaults:
             case ReportMissingCall:
             case TaskSuppliedContinuity:
-            case MintBackStructuredMirror:
+            case StructuredResultUntouched:
             case StrictSchemaInjection:
             case StripProofLoose:
             case ErrorPath:

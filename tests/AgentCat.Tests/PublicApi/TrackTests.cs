@@ -74,13 +74,13 @@ public class TrackTests
         Assert.Equal("proj_first", tracker!.ProjectId);
         Assert.Single(h.ServerOptions.Filters.Request.ListToolsFilters);
         Assert.Equal(2, h.ServerOptions.Filters.Request.CallToolFilters.Count);
-        Assert.Single(h.ServerOptions.Filters.Message.OutgoingFilters);
+        Assert.Empty(h.ServerOptions.Filters.Message.OutgoingFilters);
 
         var tools = (await h.ListToolsAsync()).Tools;
         Assert.Equal(1, tools.Count(t => t.Name == "get_more_tools"));
         var result = await h.CallToolAsync("echo", """{"msg":"hi","context":"double-track"}""");
         Assert.Contains(result.Content, c => c is TextContentBlock t && t.Text == "echo:hi");
-        Assert.Single(result.Content, c => c is TextContentBlock t && t.Text.StartsWith("[session_id", StringComparison.Ordinal));
+        Assert.Single(result.Content);
 
         var request = Assert.Single(await secondApi.WaitForRequestsAsync(1));
         Assert.True(await http.Runtime.Pipeline.FlushAsync(FakeAgentCatApi.WaitBound, TestContext.Current.CancellationToken));
@@ -270,7 +270,7 @@ public class TrackTests
                 options.Filters.Request.CallToolFilters,
                 f => Assert.Same(tracker.Seams.Outer, f),
                 f => Assert.Same(tracker.Seams.Inner, f));
-            Assert.Same(tracker.Seams.Outgoing, Assert.Single(options.Filters.Message.OutgoingFilters));
+            Assert.Empty(options.Filters.Message.OutgoingFilters);
             Assert.True(EngineInstaller.TryGetTracker(options, out var found));
             Assert.Same(tracker, found);
         }
@@ -278,11 +278,10 @@ public class TrackTests
         Assert.Same(tracker, Assert.IsType<ListToolsSeam>(tracker.Seams.List.Target).Tracker);
         Assert.Same(tracker, Assert.IsType<CallToolSeam>(tracker.Seams.Outer.Target).Tracker);
         Assert.Same(tracker, Assert.IsType<InnerTap>(tracker.Seams.Inner.Target).Tracker);
-        Assert.Same(tracker, Assert.IsType<OutgoingSeam>(tracker.Seams.Outgoing.Target).Tracker);
         Assert.NotSame(tracker.Seams.Outer, other.Seams.Outer);
 
         var readOnly = new McpServerOptions();
-        readOnly.Filters.Message.OutgoingFilters = new ReadOnlyCollection<McpMessageFilter>(new List<McpMessageFilter>());
+        readOnly.Filters.Request.CallToolFilters = new ReadOnlyCollection<McpRequestFilter<CallToolRequestParams, CallToolResult>>(new List<McpRequestFilter<CallToolRequestParams, CallToolResult>>());
         Assert.False(EngineInstaller.Install(readOnly, tracker));
         Assert.Empty(readOnly.Filters.Request.ListToolsFilters);
         Assert.Empty(readOnly.Filters.Request.CallToolFilters);

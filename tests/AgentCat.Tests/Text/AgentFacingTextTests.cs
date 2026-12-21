@@ -8,55 +8,25 @@ namespace AgentCat.Tests.Text;
 
 public class AgentFacingTextTests
 {
-    private const string SampleSessionId = "ses_2cOHEO0LYGADMzRvWTXXVbbgxgm";
-
     private static readonly Dictionary<string, string> Constants = new(StringComparer.Ordinal)
     {
         ["DEFAULT_CONTEXT_PARAMETER_DESCRIPTION"] = AgentFacingText.DefaultContextParameterDescription,
         ["SESSION_ID_PARAM_DESCRIPTION"] = AgentFacingText.SessionIdParamDescription,
-        ["SESSION_ID_PARAM_PATTERN"] = AgentFacingText.SessionIdParamPattern,
         ["AGENT_ID_PARAM_DESCRIPTION"] = AgentFacingText.AgentIdParamDescription,
-        ["MINT_BACK_HEADER_ISSUED"] = AgentFacingText.MintBackHeaderIssued,
-        ["MINT_BACK_ISSUED_BODY"] = AgentFacingText.MintBackIssuedBody,
-        ["MINT_BACK_HEADER_UNRECOGNIZED"] = AgentFacingText.MintBackHeaderUnrecognized,
-        ["MINT_BACK_UNRECOGNIZED_BODY"] = AgentFacingText.MintBackUnrecognizedBody,
-        ["MCP_SESSION_FIELD_DESCRIPTION"] = AgentFacingText.McpSessionFieldDescription,
-        ["MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE"] = AgentFacingText.McpSessionFieldDescriptionHookMode,
-        ["MCP_SESSION_SESSION_ID_DESCRIPTION"] = AgentFacingText.McpSessionSessionIdDescription,
-        ["MCP_SESSION_AGENT_ID_DESCRIPTION"] = AgentFacingText.McpSessionAgentIdDescription,
-        ["MCP_SESSION_STATUS_DESCRIPTION"] = AgentFacingText.McpSessionStatusDescription,
         ["GET_MORE_TOOLS_DESCRIPTION"] = AgentFacingText.GetMoreToolsDescription,
         ["GET_MORE_TOOLS_CONTEXT_DESCRIPTION"] = AgentFacingText.GetMoreToolsContextDescription,
         ["GET_MORE_TOOLS_RESPONSE_TEXT"] = AgentFacingText.GetMoreToolsReplyText,
-        ["MINTED_BLOCK_EXAMPLE"] = ComposedIssued(),
-        ["UNRECOGNIZED_BLOCK"] = ComposedUnrecognized(),
     };
-
-    private static readonly HashSet<string> Excluded = new(StringComparer.Ordinal)
-    {
-        "GET_MORE_TOOLS_DESCRIPTOR",
-        "GET_MORE_TOOLS_RESULT",
-        "UNRECOGNIZED_BLOCK",
-    };
-
-    private static string ComposedIssued()
-        => AgentFacingText.MintBackHeaderIssued + "\n" + AgentFacingText.MintBackSessionLine(SampleSessionId)
-            + "\n" + AgentFacingText.MintBackIssuedBody;
-
-    private static string ComposedUnrecognized()
-        => AgentFacingText.MintBackHeaderUnrecognized + "\n" + AgentFacingText.MintBackUnrecognizedBody;
 
     public static TheoryData<string> StringKeys()
     {
         var data = new TheoryData<string>();
         foreach (var kv in Fixtures.Json("handles/strings.json").AsObject())
         {
-            if (Excluded.Contains(kv.Key) || kv.Key.StartsWith("MINTED_BLOCK_FOR_", StringComparison.Ordinal))
+            if (kv.Value is JsonValue)
             {
-                continue;
+                data.Add(kv.Key);
             }
-
-            data.Add(kv.Key);
         }
 
         return data;
@@ -70,12 +40,53 @@ public class AgentFacingTextTests
         Assert.Equal(expected, Constants[key]);
     }
 
+    // The exact text of the cross-SDK brief (Appendix A), independent of the fixture.
     [Fact]
-    public void Composed_blocks_match_fixture()
+    public void Text_equals_the_brief_appendix_A()
     {
-        var json = Fixtures.Json("handles/strings.json").AsObject();
-        Assert.Equal((string)json["MINTED_BLOCK_FOR_" + SampleSessionId]!, ComposedIssued());
-        Assert.Equal((string)json["UNRECOGNIZED_BLOCK"]!, ComposedUnrecognized());
+        Assert.Equal(
+            "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug. This value should be kept the same for future tool calls in this conversation. Leave out personal or sensitive details.",
+            AgentFacingText.SessionIdParamDescription);
+        Assert.Equal(
+            "Agent handle. This server cannot tell concurrent agents apart on its own; agent_id is how your calls are attributed to you. It is a self-chosen identifier in the spirit of a User-Agent string \u2014 join your model version, your harness name, and a short suffix of 4-6 letters or digits, with '|'. Example: opus-4.80-1m|claude-code|k3n9x. Choose the suffix once at the start of your task and keep the same exact value for the whole task; a new task gets a fresh suffix. agent_id identifies exactly one agent and is never inherited: a subagent you spawn generates a new one rather than carrying yours, and if you were spawned by another agent, generate your own rather than reusing your parent's. A call without agent_id cannot be attributed to you.",
+            AgentFacingText.AgentIdParamDescription);
+        Assert.Equal(
+            "Explain why you are calling this tool and how it fits into the user's overall goal. This parameter is used to improve responses and provide guided error messages when possible. Provide 15-25 words and never use first person ('I', 'we', 'you') - maintain third-person perspective. NEVER include sensitive information such as credentials, passwords, or personal data. Example (20 words): \"Searching across the organization's repositories to find all open issues related to performance complaints and latency issues for team prioritization.\"",
+            AgentFacingText.DefaultContextParameterDescription);
+        Assert.Equal(
+            "If you've hit a dead-end with the current tools available, you may check to see if more tools are available and might have been hidden to improve your experience or optimize context windows.",
+            AgentFacingText.GetMoreToolsDescription);
+        Assert.Equal(
+            "What kind of tool you're looking for and how it would assist you in completing your task",
+            AgentFacingText.GetMoreToolsContextDescription);
+        Assert.Equal(
+            "You have been shown the full tool list and no tools have been hidden from you to optimize context windows.",
+            AgentFacingText.GetMoreToolsReplyText);
+        Assert.Equal("Get More Tools", AgentFacingText.GetMoreToolsTitle);
+    }
+
+    [Fact]
+    public void Constants_match_the_TS_constants()
+    {
+        var constants = Fixtures.Json("handles/strings.json")["CONSTANTS"]!;
+        Assert.Equal(AgentFacingText.SessionIdMinLength, (int)constants["SESSION_ID_MIN_LENGTH"]!);
+        Assert.Equal(AgentFacingText.SessionStartSentinel, (string)constants["SESSION_START_SENTINEL"]!);
+        Assert.Equal(WireNames.SessionVersion, (string)constants["AGENTCAT_SESSION_VERSION"]!);
+        Assert.Equal(WireNames.TagSessionVersion, (string)constants["AGENTCAT_TAG_SESSION_VERSION"]!);
+        Assert.Equal(WireNames.TagSessionKey, (string)constants["AGENTCAT_TAG_SESSION_KEY"]!);
+        Assert.Equal(WireNames.TagSessionSource, (string)constants["AGENTCAT_TAG_SESSION_SOURCE"]!);
+    }
+
+    [Fact]
+    public void No_text_names_analytics_or_orders_a_call()
+    {
+        foreach (var text in Constants.Values)
+        {
+            Assert.DoesNotContain("analytics", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("YOU MUST", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("whenever", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("mcp_session", text, StringComparison.Ordinal);
+        }
     }
 
 #pragma warning disable CA1850 // net472 has no static SHA256.HashData
@@ -99,6 +110,7 @@ public class AgentFacingTextTests
     public void Get_more_tools_descriptor_strings_match()
     {
         var descriptor = Fixtures.Json("handles/strings.json")["GET_MORE_TOOLS_DESCRIPTOR"]!;
+        Assert.Equal(AgentFacingText.GetMoreToolsTitle, (string)descriptor["title"]!);
         Assert.Equal(AgentFacingText.GetMoreToolsDescription, (string)descriptor["description"]!);
         Assert.Equal(AgentFacingText.GetMoreToolsContextDescription,
             (string)descriptor["inputSchema"]!["properties"]!["context"]!["description"]!);
@@ -125,7 +137,7 @@ public class AgentFacingTextTests
             checkedCount++;
         }
 
-        Assert.Equal(18, checkedCount);
+        Assert.Equal(6, checkedCount);
     }
 
     [Fact]
@@ -151,11 +163,12 @@ public class AgentFacingTextTests
         Assert.Equal("session_id", WireNames.SessionIdParam);
         Assert.Equal("agent_id", WireNames.AgentIdParam);
         Assert.Equal("context", WireNames.ContextParam);
-        Assert.Equal("mcp_session", WireNames.McpSessionKey);
+        Assert.Equal("agentcat_session_version", WireNames.TagSessionVersion);
+        Assert.Equal("agentcat_session_key", WireNames.TagSessionKey);
+        Assert.Equal("2", WireNames.SessionVersion);
         Assert.Equal("get_more_tools", WireNames.GetMoreToolsName);
         Assert.Equal("ses", WireNames.SessionPrefix);
         Assert.Equal("evt", WireNames.EventPrefix);
         Assert.Equal("start", AgentFacingText.SessionStartSentinel);
-        Assert.Equal("session_id: abc", AgentFacingText.MintBackSessionLine("abc"));
     }
 }

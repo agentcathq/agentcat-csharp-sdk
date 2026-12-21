@@ -180,7 +180,9 @@ def check_common(failures, event, project, version, tool):
     failures.equal(event.get("project_id"), project, f"{tool}: project_id")
     failures.equal(event.get("sdk_language"), "C#", f"{tool}: sdk_language")
     failures.equal(event.get("agentcat_version"), version, f"{tool}: agentcat_version")
-    failures.check(isinstance(event.get("session_id"), str) and event["session_id"], f"{tool}: no session_id")
+    # Every call sends a session_id, so every event has the ses_ ID derived from it.
+    failures.check(isinstance(event.get("session_id"), str) and event["session_id"].startswith("ses_"),
+                   f"{tool}: session_id {event.get('session_id')!r}")
     parameters = event.get("parameters")
     if failures.check(isinstance(parameters, dict), f"{tool}: parameters is not an object: {parameters!r}"):
         request = parameters.get("request")
@@ -271,8 +273,8 @@ def run_stdio(tfm, executable, version, api, home, failures, processes):
             "clientInfo": {"name": "aot-driver", "version": "1.0.0"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hello aot"}}},
-        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "boom", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hello aot", "session_id": "aot-conversation"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "boom", "arguments": {"session_id": "aot-conversation"}}},
     ]
     try:
         for frame in frames:
@@ -386,7 +388,7 @@ def run_http(tfm, executable, version, api, home, failures, processes):
     url = f"http://127.0.0.1:{port}/{QUERY}"
     if failures.check(wait_listening(process, port), f"the app did not listen on port {port}"):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                           "params": {"name": "echo", "arguments": {"text": "hello http"}}}).encode()
+                           "params": {"name": "echo", "arguments": {"text": "hello http", "session_id": "aot-conversation"}}}).encode()
         request = urllib.request.Request(url, data=body, method="POST", headers={
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",

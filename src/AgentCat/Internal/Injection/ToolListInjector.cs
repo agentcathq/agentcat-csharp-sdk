@@ -11,7 +11,6 @@ internal static class ToolListInjector
 {
     private const string NameKey = "name";
     private const string InputSchemaKey = "inputSchema";
-    private const string OutputSchemaKey = "outputSchema";
     private const string TypeKey = "type";
     private const string DescriptionKey = "description";
     private const string PropertiesKey = "properties";
@@ -38,7 +37,7 @@ internal static class ToolListInjector
         {
             if (!drafts.Exists(d => d.IsGetMoreTools))
             {
-                drafts.Add(new ToolDraft(GetMoreTools.CreateDescriptor()));
+                drafts.Add(new ToolDraft(GetMoreTools.CreateDescriptor(settings.GetMoreToolsSecuritySchemes ?? GetMoreTools.SharedSecuritySchemes(tools))));
             }
             else if (state.TryWarnCustomerOwnedGetMoreTools())
             {
@@ -47,13 +46,12 @@ internal static class ToolListInjector
         }
 
         var registry = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var outputRegistry = new HashSet<string>(StringComparer.Ordinal);
 
         if (settings.InjectSessionId || settings.InjectAgentId)
         {
             foreach (var draft in drafts)
             {
-                InjectHandles(draft, settings, state, log, registry, outputRegistry);
+                InjectHandles(draft, settings, state, log, registry);
             }
         }
 
@@ -87,7 +85,7 @@ internal static class ToolListInjector
             }
         }
 
-        return new InjectedList(listed, finalRegistry, outputRegistry);
+        return new InjectedList(listed, finalRegistry);
     }
 
     private static void InjectHandles(
@@ -95,8 +93,7 @@ internal static class ToolListInjector
         InjectionSettings settings,
         InjectionState state,
         IAgentCatLog log,
-        Dictionary<string, HashSet<string>> registry,
-        HashSet<string> outputRegistry)
+        Dictionary<string, HashSet<string>> registry)
     {
         var toolName = draft.ToolName;
         string failure;
@@ -108,7 +105,7 @@ internal static class ToolListInjector
         {
             try
             {
-                AddHandleParameters(draft, toolName, settings, state, log, registry, outputRegistry);
+                AddHandleParameters(draft, toolName, settings, state, log, registry);
                 return;
             }
             catch (Exception ex)
@@ -118,7 +115,6 @@ internal static class ToolListInjector
         }
 
         registry.Remove(toolName);
-        outputRegistry.Remove(toolName);
         log.Write("WARN: Handle injection failed for tool \"" + toolName + "\"" + FailureSuffix + failure);
     }
 
@@ -128,8 +124,7 @@ internal static class ToolListInjector
         InjectionSettings settings,
         InjectionState state,
         IAgentCatLog log,
-        Dictionary<string, HashSet<string>> registry,
-        HashSet<string> outputRegistry)
+        Dictionary<string, HashSet<string>> registry)
     {
         var original = draft.InputSchema;
         if (IsComposed(original))
@@ -162,8 +157,8 @@ internal static class ToolListInjector
                 properties[WireNames.SessionIdParam] = new JsonObject
                 {
                     [TypeKey] = "string",
+                    ["minLength"] = AgentFacingText.SessionIdMinLength,
                     [DescriptionKey] = AgentFacingText.SessionIdParamDescription,
-                    ["pattern"] = AgentFacingText.SessionIdParamPattern,
                 };
                 Record(registry, toolName, WireNames.SessionIdParam);
                 AddToRequired(schema, WireNames.SessionIdParam);
@@ -184,67 +179,7 @@ internal static class ToolListInjector
             }
         }
 
-        var outputSchema = WithMcpSession(draft.OutputSchema, settings, toolName, log);
         draft.ReplaceInputSchema(schema);
-        if (outputSchema is not null)
-        {
-            draft.ReplaceOutputSchema(outputSchema);
-            outputRegistry.Add(toolName);
-        }
-    }
-
-    private static JsonObject? WithMcpSession(JsonNode? outputSchema, InjectionSettings settings, string toolName, IAgentCatLog log)
-    {
-        if (!JsSemantics.IsTruthy(outputSchema))
-        {
-            return null;
-        }
-
-        if (IsComposed(outputSchema))
-        {
-            log.Write("WARN: Tool \"" + toolName + "\" has complex outputSchema (oneOf/allOf/anyOf). Skipping "
-                + WireNames.McpSessionKey + " injection; mint-back stays content-only for this tool.");
-            return null;
-        }
-
-        var copy = CopyObject(outputSchema, OutputSchemaKey);
-        var properties = EnsureProperties(copy);
-        if (JsSemantics.IsTruthy(Member(properties, WireNames.McpSessionKey)))
-        {
-            log.Write("WARN: Tool \"" + toolName + "\" already declares '" + WireNames.McpSessionKey + "' in outputSchema. Skipping injection.");
-            return null;
-        }
-
-        var fields = new JsonObject();
-        if (settings.InjectSessionId)
-        {
-            fields[WireNames.SessionIdParam] = StringProperty(AgentFacingText.McpSessionSessionIdDescription);
-        }
-
-        if (settings.InjectAgentId)
-        {
-            fields[WireNames.AgentIdParam] = StringProperty(AgentFacingText.McpSessionAgentIdDescription);
-        }
-
-        if (settings.InjectSessionId)
-        {
-            fields[WireNames.McpSessionStatusKey] = new JsonObject
-            {
-                [TypeKey] = "string",
-                ["enum"] = new JsonArray(WireNames.McpSessionStatusIssued, WireNames.McpSessionStatusActive, WireNames.McpSessionStatusUnrecognized),
-                [DescriptionKey] = AgentFacingText.McpSessionStatusDescription,
-            };
-        }
-
-        properties[WireNames.McpSessionKey] = new JsonObject
-        {
-            [TypeKey] = "object",
-            [DescriptionKey] = settings.InjectSessionId
-                ? AgentFacingText.McpSessionFieldDescription
-                : AgentFacingText.McpSessionFieldDescriptionHookMode,
-            [PropertiesKey] = fields,
-        };
-        return copy;
     }
 
     private static void InjectContext(ToolDraft draft, string description, IAgentCatLog log, Dictionary<string, HashSet<string>> registry)
@@ -438,7 +373,6 @@ internal static class ToolListInjector
     {
         private readonly JsonObject? _source;
         private JsonObject? _inputSchema;
-        private JsonObject? _outputSchema;
 
         internal ToolDraft(JsonObject? source)
         {
@@ -456,11 +390,7 @@ internal static class ToolListInjector
 
         internal JsonNode? InputSchema => _inputSchema ?? Member(_source, InputSchemaKey);
 
-        internal JsonNode? OutputSchema => _outputSchema ?? Member(_source, OutputSchemaKey);
-
         internal void ReplaceInputSchema(JsonObject schema) => _inputSchema = schema;
-
-        internal void ReplaceOutputSchema(JsonObject schema) => _outputSchema = schema;
 
         internal JsonObject? Materialize()
         {
@@ -480,15 +410,9 @@ internal static class ToolListInjector
                 copy[InputSchemaKey] = _inputSchema;
             }
 
-            if (_outputSchema is not null)
-            {
-                copy[OutputSchemaKey] = _outputSchema;
-            }
-
             return copy;
         }
 
-        private bool IsReplaced(string key)
-            => (_inputSchema is not null && key == InputSchemaKey) || (_outputSchema is not null && key == OutputSchemaKey);
+        private bool IsReplaced(string key) => _inputSchema is not null && key == InputSchemaKey;
     }
 }

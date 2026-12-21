@@ -33,111 +33,105 @@ public class ToolListInjectorTests
         new(AgentFacingText.SessionIdParamDescription, "$SID"),
         new(AgentFacingText.AgentIdParamDescription, "$AID"),
         new(AgentFacingText.DefaultContextParameterDescription, "$CTX"),
-        new(AgentFacingText.McpSessionFieldDescription, "$MSF"),
-        new(AgentFacingText.McpSessionFieldDescriptionHookMode, "$MSH"),
-        new(AgentFacingText.McpSessionSessionIdDescription, "$MSS"),
-        new(AgentFacingText.McpSessionAgentIdDescription, "$MSA"),
-        new(AgentFacingText.McpSessionStatusDescription, "$MST"),
-        new(AgentFacingText.SessionIdParamPattern, "$PAT"),
     };
 
-    public static TheoryData<string, bool, string?, string, string, string, string> EdgeVectors() => new()
+    public static TheoryData<string, bool, string?, string, string, string> EdgeVectors() => new()
     {
         { """{"name":"t","inputSchema":null,"description":"d"}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]},"description":"d"}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]},"description":"d"}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","required":["q"],"properties":null}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","required":["q","session_id","agent_id","context"],"properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}}}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","required":["q","session_id","agent_id","context"],"properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}}}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"required":["q"],"type":"object"}}""", false, null,
-          """{"name":"t","inputSchema":{"required":["q","session_id","agent_id","context"],"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}}}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"required":["q","session_id","agent_id","context"],"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}}}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":false,"z":1}}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"z":1,"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"z":1,"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","properties":{"context":"","z":1}}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"context":{"type":"string","description":"$CTX"},"z":1,"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"context":{"type":"string","description":"$CTX"},"z":1,"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","properties":{},"required":null}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","required":[1,null,"session_id"]}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","required":[1,null,"session_id","agent_id","context"],"properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}}}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","required":[1,null,"session_id","agent_id","context"],"properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}}}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","additionalProperties":0}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","additionalProperties":0,"properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","additionalProperties":0,"properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"u","inputSchema":{"oneOf":false,"type":"object"}}""", false, null,
-          """{"name":"u","inputSchema":{"oneOf":false,"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"u":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"u","inputSchema":{"oneOf":false,"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"u":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"u","inputSchema":{"oneOf":[]}}""", false, null,
           """{"name":"u","inputSchema":{"oneOf":[]}}""",
-          """{"u":[]}""", """[]""",
+          """{"u":[]}""",
           """["WARN: Tool \"u\" has complex schema (oneOf/allOf/anyOf). Skipping handle injection.","WARN: Tool \"u\" has complex schema (oneOf/allOf/anyOf). Skipping context injection."]""" },
         { """{"name":"u","inputSchema":{"anyOf":[{}],"properties":{"session_id":{"type":"string"}}}}""", false, null,
           """{"name":"u","inputSchema":{"anyOf":[{}],"properties":{"session_id":{"type":"string"}}}}""",
-          """{"u":[]}""", """[]""",
+          """{"u":[]}""",
           """["WARN: Tool \"u\" has complex schema (oneOf/allOf/anyOf). Skipping handle injection.","WARN: Tool \"u\" has complex schema (oneOf/allOf/anyOf). Skipping context injection."]""" },
         { """{"name":"u","inputSchema":{"oneOf":[{}],"properties":{"context":{"type":"string"}}}}""", false, null,
           """{"name":"u","inputSchema":{"oneOf":[{}],"properties":{"context":{"type":"string"}}}}""",
-          """{"u":[]}""", """[]""",
+          """{"u":[]}""",
           """["WARN: Tool \"u\" has complex schema (oneOf/allOf/anyOf). Skipping handle injection.","WARN: Tool \"u\" already has 'context' parameter. Skipping context injection."]""" },
         { """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":null}}}""", false, null,
-          """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":{"type":"object","description":"$MSF","properties":{"session_id":{"type":"string","description":"$MSS"},"agent_id":{"type":"string","description":"$MSA"},"status":{"type":"string","enum":["issued","active","unrecognized"],"description":"$MST"}}}}},"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """["t"]""",
+          """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":null}},"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":null,"required":[]}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]},"outputSchema":{"type":"object","properties":{"mcp_session":{"type":"object","description":"$MSF","properties":{"session_id":{"type":"string","description":"$MSS"},"agent_id":{"type":"string","description":"$MSA"},"status":{"type":"string","enum":["issued","active","unrecognized"],"description":"$MST"}}}},"required":[]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """["t"]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]},"outputSchema":{"type":"object","properties":null,"required":[]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":{"type":"string"}}}}""", false, null,
-          """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":{"type":"string"}}},"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
-          """["WARN: Tool \"t\" already declares 'mcp_session' in outputSchema. Skipping injection."]""" },
+          """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":{"type":"string"}}},"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
+          """[]""" },
         { """{"name":"t","outputSchema":{"allOf":[{}]}}""", false, null,
-          """{"name":"t","outputSchema":{"allOf":[{}]},"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
-          """["WARN: Tool \"t\" has complex outputSchema (oneOf/allOf/anyOf). Skipping mcp_session injection; mint-back stays content-only for this tool."]""" },
+          """{"name":"t","outputSchema":{"allOf":[{}]},"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
+          """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","properties":{"agent_id":{"type":"string"}}}}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"agent_id":{"type":"string"},"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","context"]}}""",
-          """{"t":["context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"agent_id":{"type":"string"},"session_id":{"type":"string","minLength":8,"description":"$SID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","context"]}}""",
+          """{"t":["context","session_id"]}""",
           """["WARN: Tool \"t\" already has 'agent_id' parameter. Skipping agent_id injection."]""" },
         { """{"inputSchema":{"type":"object"}}""", false, null,
-          """{"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"unknown":["agent_id","context","session_id"]}""", """[]""",
+          """{"inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"unknown":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"","inputSchema":{"type":"object"}}""", false, null,
-          """{"name":"","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"unknown":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"unknown":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t"}""", false, "",
-          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
-          """{"t":["agent_id","context","session_id"]}""", """[]""",
+          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"t":["agent_id","context","session_id"]}""",
           """[]""" },
         { """{"name":"t","outputSchema":{"type":"object"}}""", true, null,
-          """{"name":"t","outputSchema":{"type":"object","properties":{"mcp_session":{"type":"object","description":"$MSH","properties":{"agent_id":{"type":"string","description":"$MSA"}}}}},"inputSchema":{"type":"object","properties":{"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["agent_id","context"]}}""",
-          """{"t":["agent_id","context"]}""", """["t"]""",
+          """{"name":"t","outputSchema":{"type":"object"},"inputSchema":{"type":"object","properties":{"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["agent_id","context"]}}""",
+          """{"t":["agent_id","context"]}""",
           """[]""" },
         { """{"name":"t","inputSchema":{"type":"object"},"outputSchema":"x"}""", false, null,
-          """{"name":"t","inputSchema":{"type":"object","properties":{"context":{"type":"string","description":"$CTX"}},"required":["context"]},"outputSchema":"x"}""",
-          """{"t":["context"]}""", """[]""",
-          """["WARN: Handle injection failed for tool \"t\"; listing it unmodified - "]""" },
+          """{"name":"t","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]},"outputSchema":"x"}""",
+          """{"t":["agent_id","context","session_id"]}""",
+          """[]""" },
         { """{"name":"t","inputSchema":{"type":"object","properties":5}}""", false, null,
           """{"name":"t","inputSchema":{"type":"object","properties":5}}""",
-          """{"t":[]}""", """[]""",
+          """{"t":[]}""",
           """["WARN: Handle injection failed for tool \"t\"; listing it unmodified - ","WARN: Context injection failed for tool \"t\"; listing it unmodified - "]""" },
         { """{"name":"t","inputSchema":true}""", false, null,
           """{"name":"t","inputSchema":true}""",
-          """{"t":[]}""", """[]""",
+          """{"t":[]}""",
           """["WARN: Handle injection failed for tool \"t\"; listing it unmodified - ","WARN: Context injection failed for tool \"t\"; listing it unmodified - "]""" },
     };
 
@@ -147,15 +141,15 @@ public class ToolListInjectorTests
     public static TheoryData<bool, bool, bool, bool, string, string, string[]> NullEntryVectors() => new()
     {
         { true, false, true, true,
-          """{"name":"a","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","context"]}}""",
+          """{"name":"a","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","context"]}}""",
           "a=context,session_id;get_more_tools=session_id",
           new[] { NullToolHandleFailure, NullToolContextFailure } },
         { true, true, true, true,
-          """{"name":"a","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
+          """{"name":"a","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"},"agent_id":{"type":"string","description":"$AID"},"context":{"type":"string","description":"$CTX"}},"required":["session_id","agent_id","context"]}}""",
           "a=agent_id,context,session_id;get_more_tools=agent_id,session_id",
           new[] { NullToolHandleFailure, NullToolContextFailure } },
         { true, false, false, true,
-          """{"name":"a","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"$SID","pattern":"$PAT"}},"required":["session_id"]}}""",
+          """{"name":"a","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","minLength":8,"description":"$SID"}},"required":["session_id"]}}""",
           "a=session_id;get_more_tools=session_id",
           new[] { NullToolHandleFailure } },
         { false, false, true, true,
@@ -248,10 +242,11 @@ public class ToolListInjectorTests
         Assert.Equal(S("text", "session_id", "agent_id"), Keys(schema["properties"]));
         Assert.Equal(S("text", "session_id", "agent_id"), Strings(schema["required"]));
         var sessionId = Property(schema, "session_id")!;
-        Assert.Equal(S("type", "description", "pattern"), Keys(sessionId));
+        Assert.Equal(S("type", "minLength", "description"), Keys(sessionId));
         Assert.Equal("string", (string?)sessionId["type"]);
+        Assert.Equal(8, (int)sessionId["minLength"]!);
         Assert.Equal(AgentFacingText.SessionIdParamDescription, (string?)sessionId["description"]);
-        Assert.Equal(AgentFacingText.SessionIdParamPattern, (string?)sessionId["pattern"]);
+        Assert.Null(sessionId["pattern"]);
         Assert.Equal(StringProperty(AgentFacingText.AgentIdParamDescription).ToJsonString(), Property(schema, "agent_id")!.ToJsonString());
         Assert.Equal(S("agent_id", "session_id"), Sorted(result.Registry["add_todo"]));
     }
@@ -378,118 +373,52 @@ public class ToolListInjectorTests
     {
         var copy = AgentFacingText.AgentIdParamDescription;
 
-        Assert.Contains("required on every call including your first", copy, StringComparison.Ordinal);
+        Assert.StartsWith("Agent handle.", copy, StringComparison.Ordinal);
+        Assert.DoesNotContain("required on every call including your first", copy, StringComparison.Ordinal);
+        Assert.DoesNotContain("on every call for the entire task", copy, StringComparison.Ordinal);
         Assert.Contains("opus-4.80-1m|claude-code|k3n9x", copy, StringComparison.Ordinal);
         Assert.Contains("never inherited", copy, StringComparison.Ordinal);
         Assert.DoesNotContain("the server will issue", copy, StringComparison.Ordinal);
         Assert.DoesNotContain("session_id", copy, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Injects_mcp_session_into_a_plain_object_outputSchema_and_registers_the_tool()
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void Never_edits_a_declared_outputSchema(bool session, bool agent)
     {
-        var result = Build(Settings(), StructuredTool("get_stats", ObjectOutputSchema));
+        var tool = Tool(StructuredTool("get_stats", ObjectOutputSchema));
 
-        var output = result.Tools[0]!["outputSchema"]!;
-        var mcpSession = output["properties"]!["mcp_session"]!;
-        Assert.Equal(S("type", "description", "properties"), Keys(mcpSession));
-        Assert.Equal("object", (string?)mcpSession["type"]);
-        Assert.Equal(AgentFacingText.McpSessionFieldDescription, (string?)mcpSession["description"]);
-        Assert.Equal(S("session_id", "agent_id", "status"), Keys(mcpSession["properties"]));
-        var status = new JsonObject
-        {
-            ["type"] = "string",
-            ["enum"] = new JsonArray("issued", "active", "unrecognized"),
-            ["description"] = AgentFacingText.McpSessionStatusDescription,
-        };
-        Assert.Equal(status.ToJsonString(), mcpSession["properties"]!["status"]!.ToJsonString());
-        Assert.Equal(S("type", "properties", "required", "additionalProperties"), Keys(output));
-        Assert.Equal(S("count"), Strings(output["required"]));
-        Assert.False(output["additionalProperties"]!.GetValue<bool>());
-        Assert.Equal("""{"type":"number"}""", output["properties"]!["count"]!.ToJsonString());
-        Assert.Contains("get_stats", result.OutputRegistry);
-    }
-
-    [Fact]
-    public void Sub_properties_track_modes_hook_mode_drops_session_id_and_status_tracking_off_drops_agent_id()
-    {
-        var hook = Build(Settings(session: false), StructuredTool("t", ObjectOutputSchema));
-        var hookProperty = hook.Tools[0]!["outputSchema"]!["properties"]!["mcp_session"]!;
-        Assert.Equal(S("agent_id"), Keys(hookProperty["properties"]));
-        Assert.Equal(AgentFacingText.McpSessionFieldDescriptionHookMode, (string?)hookProperty["description"]);
-
-        var sessionOnly = Build(Settings(agent: false), StructuredTool("t", ObjectOutputSchema));
-        var sessionProperty = sessionOnly.Tools[0]!["outputSchema"]!["properties"]!["mcp_session"]!;
-        Assert.Equal(S("session_id", "status"), Keys(sessionProperty["properties"]));
-        Assert.Equal(AgentFacingText.McpSessionFieldDescription, (string?)sessionProperty["description"]);
-    }
-
-    [Fact]
-    public void Does_not_mutate_the_customers_outputSchema_object()
-    {
-        var tool = Tool(StructuredTool("t", ObjectOutputSchema));
-
-        ToolListInjector.Build(Settings(), new[] { tool }, new InjectionState(), NullAgentCatLog.Instance);
-
-        Assert.False(tool["outputSchema"]!["properties"]!.AsObject().ContainsKey("mcp_session"));
-        Assert.Equal(ObjectOutputSchema, tool["outputSchema"]!.ToJsonString());
-    }
-
-    [Fact]
-    public void Skips_complex_outputSchema_and_does_not_register()
-    {
-        const string Complex = """{"oneOf":[{"type":"object","properties":{"a":{"type":"string"}}}]}""";
-        var log = new RecordingLog();
-
-        var result = Build(Settings(), new InjectionState(), log, StructuredTool("poly", Complex));
-
-        Assert.Equal(Complex, result.Tools[0]!["outputSchema"]!.ToJsonString());
-        Assert.Empty(result.OutputRegistry);
-        Assert.NotNull(Property(InputSchema(result), "session_id"));
-        Assert.Equal(
-            S("WARN: Tool \"poly\" has complex outputSchema (oneOf/allOf/anyOf). Skipping mcp_session injection; mint-back stays content-only for this tool."),
-            log.Lines);
-    }
-
-    [Fact]
-    public void Composed_inputSchema_early_return_skips_output_injection_too_nothing_registered()
-    {
-        var result = Build(
-            Settings(),
-            """{"name":"mixed","inputSchema":{"oneOf":[{"type":"object","properties":{"a":{"type":"string"}}}]},"outputSchema":""" + ObjectOutputSchema + "}");
+        var result = ToolListInjector.Build(Settings(session, agent, context: true, reportMissing: true), new[] { tool }, new InjectionState(), NullAgentCatLog.Instance);
 
         Assert.Equal(ObjectOutputSchema, result.Tools[0]!["outputSchema"]!.ToJsonString());
-        Assert.Empty(result.OutputRegistry);
+        Assert.Equal(ObjectOutputSchema, tool["outputSchema"]!.ToJsonString());
+        Assert.False(result.Tools[1]!.ContainsKey("outputSchema"));
     }
 
-    [Fact]
-    public void Collision_a_customer_declared_mcp_session_is_never_clobbered()
+    [Theory]
+    [InlineData("""{"oneOf":[{"type":"object","properties":{"a":{"type":"string"}}}]}""")]
+    [InlineData("""{"type":"object","properties":{"mcp_session":{"type":"string"}}}""")]
+    [InlineData("""{"type":"object","properties":null,"required":[]}""")]
+    public void Leaves_any_outputSchema_as_declared_and_logs_nothing_about_it(string outputSchema)
     {
         var log = new RecordingLog();
 
-        var result = Build(Settings(), new InjectionState(), log, StructuredTool("t", """{"type":"object","properties":{"mcp_session":{"type":"string"}}}"""));
+        var result = Build(Settings(), new InjectionState(), log, StructuredTool("t", outputSchema));
 
-        Assert.Equal("""{"type":"string"}""", result.Tools[0]!["outputSchema"]!["properties"]!["mcp_session"]!.ToJsonString());
-        Assert.Empty(result.OutputRegistry);
-        Assert.Equal(S("WARN: Tool \"t\" already declares 'mcp_session' in outputSchema. Skipping injection."), log.Lines);
+        Assert.Equal(JsonNode.Parse(outputSchema)!.ToJsonString(), result.Tools[0]!["outputSchema"]!.ToJsonString());
+        Assert.NotNull(Property(InputSchema(result), "session_id"));
+        Assert.Empty(log.Lines);
     }
 
     [Fact]
-    public void No_outputSchema_untouched_nothing_registered()
+    public void No_outputSchema_stays_absent()
     {
         var result = Build(Settings(), """{"name":"t","inputSchema":""" + CustomerSchema + "}");
 
         Assert.False(result.Tools[0]!.ContainsKey("outputSchema"));
-        Assert.Empty(result.OutputRegistry);
-    }
-
-    [Fact]
-    public void No_injection_at_all_leaves_outputSchema_alone()
-    {
-        var result = Build(Settings(session: false, agent: false), StructuredTool("t", ObjectOutputSchema));
-
-        Assert.Equal(ObjectOutputSchema, result.Tools[0]!["outputSchema"]!.ToJsonString());
-        Assert.Empty(result.OutputRegistry);
     }
 
     [Fact]
@@ -720,6 +649,8 @@ public class ToolListInjectorTests
         var result = Build(Settings(agent: false, context: true, reportMissing: true), TodoTools);
 
         var getMoreTools = Named(result, "get_more_tools");
+        Assert.Equal(S("name", "title", "description", "inputSchema", "annotations"), Keys(getMoreTools));
+        Assert.Equal("Get More Tools", (string?)getMoreTools["title"]);
         Assert.Equal(AgentFacingText.GetMoreToolsDescription, (string?)getMoreTools["description"]);
         Assert.Contains("context", Strings(getMoreTools["inputSchema"]!["required"]));
         Assert.Equal(
@@ -852,7 +783,6 @@ public class ToolListInjectorTests
         Assert.NotNull(Property(InputSchema(result), "context"));
         Assert.Equal(S("context", "session_id"), Sorted(result.Registry["echo"]));
         Assert.Equal(S("session_id"), Sorted(result.Registry["get_more_tools"]));
-        Assert.Empty(result.OutputRegistry);
     }
 
     [Fact]
@@ -999,7 +929,7 @@ public class ToolListInjectorTests
     [Theory]
     [MemberData(nameof(EdgeVectors))]
     public void Edge_vectors_match_the_TS_output(
-        string input, bool hookMode, string? custom, string tool, string registry, string outputRegistry, string logs)
+        string input, bool hookMode, string? custom, string tool, string registry, string logs)
     {
         var log = new RecordingLog();
         var settings = new InjectionSettings(false, !hookMode, true, true, custom);
@@ -1008,7 +938,6 @@ public class ToolListInjectorTests
 
         Assert.Equal(JsonNode.Parse(tool)!.ToJsonString(), Tokenize(result.Tools[0])!.ToJsonString());
         Assert.Equal(Canonical(JsonNode.Parse(registry)!.AsObject()), Canonical(result.Registry));
-        Assert.Equal(Strings(JsonNode.Parse(outputRegistry)), Sorted(result.OutputRegistry));
         Assert.Equal(Strings(JsonNode.Parse(logs)), log.Lines.Select(WithoutFailureDetail).ToArray());
     }
 
@@ -1034,7 +963,6 @@ public class ToolListInjectorTests
         }
 
         Assert.Equal(registry, Canonical(result.Registry));
-        Assert.Empty(result.OutputRegistry);
         Assert.Equal(logs, log.Lines.ToArray());
     }
 

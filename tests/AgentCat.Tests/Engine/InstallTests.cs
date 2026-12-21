@@ -60,7 +60,6 @@ public class InstallTests
             f => Assert.Same(tracker, Assert.IsType<InnerTap>(f.Target).Tracker));
         Assert.Collection(
             h.ServerOptions.Filters.Message.OutgoingFilters,
-            f => Assert.Same(tracker, Assert.IsType<OutgoingSeam>(f.Target).Tracker),
             f => Assert.Same(userOutgoing, f));
 
         var result = await h.CallToolAsync("echo", """{"text":"hi"}""");
@@ -411,7 +410,8 @@ public class InstallTests
         Assert.Equal("hi", LastText(result));
         AssertSeamsOnce(h.ServerOptions, h.Tracker!);
         var e = Assert.Single(await h.FlushAsync());
-        Assert.Equal("ses_late00000000000000000000000", (string?)e["sessionId"]);
+        var timestamp = DateTimeOffset.Parse((string)e["timestamp"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(AgentCat.Internal.Ids.SessionIds.DeriveConversation("ses_late00000000000000000000000", (string?)e["projectId"], null, timestamp), (string?)e["sessionId"]);
         Assert.Equal("late strip test", (string?)e["userIntent"]);
         Assert.Equal("ses_late00000000000000000000000", (string?)e["parameters"]?["request"]?["params"]?["arguments"]?["session_id"]);
     }
@@ -431,7 +431,7 @@ public class InstallTests
         var result = await h.CallToolAsync("echo", """{"msg":"hi","context":"double-track"}""");
         Assert.Contains(result.Content, c => c is TextContentBlock t && t.Text == "echo:hi");
         AssertSeamsOnce(h.ServerOptions, h.Tracker!);
-        Assert.Single(result.Content, c => c is TextContentBlock t && t.Text.StartsWith("[session_id", StringComparison.Ordinal));
+        Assert.Single(result.Content);
         Assert.Single(await h.FlushAsync());
     }
 
@@ -474,9 +474,7 @@ public class InstallTests
         var inner = Assert.Single(request.CallToolFilters, f => f.Target is InnerTap);
         Assert.Same(tracker, ((InnerTap)inner.Target!).Tracker);
         Assert.Same(inner, request.CallToolFilters[request.CallToolFilters.Count - 1]);
-        var outgoing = Assert.Single(options.Filters.Message.OutgoingFilters, f => f.Target is OutgoingSeam);
-        Assert.Same(tracker, ((OutgoingSeam)outgoing.Target!).Tracker);
-        Assert.Same(outgoing, options.Filters.Message.OutgoingFilters[0]);
+        Assert.DoesNotContain(options.Filters.Message.OutgoingFilters, f => f.Target?.GetType().Namespace?.StartsWith("AgentCat", StringComparison.Ordinal) == true);
     }
 
     private static McpRequestFilter<CallToolRequestParams, CallToolResult> Recording(List<string> order, string name)

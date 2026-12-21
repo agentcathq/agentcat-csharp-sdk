@@ -23,8 +23,6 @@ internal sealed class CallToolSeam
 {
     internal const string ExceptionItem = "agentcat.exception";
 
-    internal const string SessionTextItem = "agentcat.sessionText";
-
     private const string InputRequiredExceptionName = "ModelContextProtocol.Protocol.InputRequiredException";
 
     private const string InputResponsesParam = "inputResponses";
@@ -173,7 +171,7 @@ internal sealed class CallToolSeam
             call = stripFailed ? null : Prepare(tracker, context, name, started);
             if (Intercepts(tracker, name) && TryReply(tracker, context, out var reply))
             {
-                return new ValueTask<CallToolResult>(call is null ? reply : Finish(tracker, context, name, call, reply, decorate: true));
+                return new ValueTask<CallToolResult>(call is null ? reply : Finish(tracker, context, name, call, reply, copy: true));
             }
         }
 
@@ -238,10 +236,9 @@ internal sealed class CallToolSeam
                 ReadOnly(arguments),
                 settings.ResolveSessionId is not null,
                 settings.EnableAgentTracking,
-                string.IsNullOrEmpty(name) || !tracker.State.IsSessionParamDeclared(name!),
-                start);
+                string.IsNullOrEmpty(name) || !tracker.State.IsSessionParamDeclared(name!));
             hooks = PendingHooks.AnyConfigured(settings)
-                ? PendingHooks.Start(settings, ToolCallSnapshot.Build(context, request), tracker.Runtime.CallLog, tracker.Runtime.Clock)
+                ? PendingHooks.Start(settings, ToolCallSnapshot.Build(context, request), tracker.Runtime.CallLog)
                 : null;
             var intent = Intercepts(tracker, name) || (settings.EnableToolCallContext && name != WireNames.GetMoreToolsName)
                 ? Intent(arguments)
@@ -267,20 +264,15 @@ internal sealed class CallToolSeam
         string? name,
         ToolCallEvent call,
         CallToolResult result,
-        bool decorate)
+        bool copy)
     {
         try
         {
             tracker.OnCallStage?.Invoke("finish");
             var final = result;
-            if (decorate && result is not null)
+            if (copy && result is not null)
             {
-                var resolution = call.Resolution;
-                final = ResultDecorator.Decorate(
-                    result,
-                    MintBack.BuildText(resolution),
-                    MintBack.BuildStructured(resolution),
-                    tracker.Registries.MirrorsStructured(name ?? string.Empty));
+                final = ResultCopy.ForWire(result);
             }
 
             call.Publish(tracker, result, result?.IsError == true ? TakeStash(context) : null);
@@ -314,11 +306,6 @@ internal sealed class CallToolSeam
             }
 
             var converted = kind == ThrownKind.Converted;
-            if (converted && MintBack.BuildText(call.Resolution) is { } text)
-            {
-                context.Items[SessionTextItem] = text;
-            }
-
             call.PublishThrown(tracker, stashed ?? exception, converted ? exception : null, context.Params?.Name);
         }
         catch (Exception ex)
@@ -495,7 +482,6 @@ internal sealed class CallToolSeam
             if (context.JsonRpcRequest.Context?.Items is { Count: > 0 } items)
             {
                 items.Remove(ExceptionItem);
-                items.Remove(SessionTextItem);
             }
         }
         catch (Exception)

@@ -13,6 +13,20 @@ public sealed class AgentCatOptions
     /// <summary>Adds the <c>get_more_tools</c> tool, which lets agents report missing capabilities. Default <see langword="true"/>.</summary>
     public bool EnableReportMissing { get; set; } = true;
 
+    /// <summary>
+    /// The <c>_meta.securitySchemes</c> that the <c>get_more_tools</c> tool declares, for clients that read the sign-in
+    /// and OAuth scopes of each tool. Default <see langword="null"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Set it when your tools declare security schemes. Use the schemes of your least privileged tool, for example
+    /// <c>[ToolSecurityScheme.OAuth2("read")]</c>, or <c>[ToolSecurityScheme.NoAuth]</c> when the tool needs no sign-in.
+    /// When you leave it <see langword="null"/> and all of your tools declare the same <c>_meta.securitySchemes</c>,
+    /// AgentCat copies them. Otherwise <c>get_more_tools</c> declares none. AgentCat skips <see langword="null"/> entries.
+    /// </para>
+    /// </remarks>
+    public IList<ToolSecurityScheme>? GetMoreToolsSecuritySchemes { get; set; }
+
     /// <summary>Records events and injects the <c>session_id</c> parameter into tool schemas. Default <see langword="true"/>.</summary>
     public bool EnableTracing { get; set; } = true;
 
@@ -27,7 +41,7 @@ public sealed class AgentCatOptions
 
     /// <summary>Supplies the session identifier of a tool call. When set, AgentCat does not inject <c>session_id</c> into tool schemas.</summary>
     /// <remarks>
-    /// <para>Return <see langword="null"/> to let AgentCat derive the session identifier itself.</para>
+    /// <para>AgentCat hashes the value with the project ID into the session ID. When the hook returns <see langword="null"/>, throws or times out, the event has no session ID and AgentCat assigns the session.</para>
     /// <para>AgentCat calls the hook when the tool call starts, and the hook runs alongside the tool. AgentCat waits at most 30 seconds for the result, then publishes the event without it. The <see cref="CancellationToken"/> is cancelled when AgentCat stops waiting for the result: after those 30 seconds, once AgentCat has used the result, or when AgentCat drops the event (a full queue or a shutdown). It is not the cancellation token of the request.</para>
     /// </remarks>
     public Func<AgentCatToolCall, CancellationToken, ValueTask<string?>>? ResolveSessionId { get; set; }

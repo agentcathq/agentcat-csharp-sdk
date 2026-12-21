@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AgentCat.Internal.Errors;
 using AgentCat.Internal.Handles;
+using AgentCat.Internal.Ids;
 using AgentCat.Internal.Text;
 using AgentCat.Internal.Tokens;
 using ModelContextProtocol;
@@ -110,7 +111,7 @@ internal sealed class ToolCallEvent
         {
             EventType = WireNames.ToolCallEventType,
             ResourceName = string.IsNullOrEmpty(_toolName) ? UnknownTool : _toolName,
-            SessionId = Resolution.SessionId,
+            SessionId = string.Empty,
             Timestamp = _start,
             Tags = _tags,
             UserIntent = UserIntent,
@@ -136,6 +137,16 @@ internal sealed class ToolCallEvent
             {
                 failure = ex;
             }
+        }
+
+        if (Resolution.SessionKey is { } sessionKey)
+        {
+            // The ID hashes the actor, so it is derived only here, after the identify hook has settled.
+            Run(ref failure, () => e.SessionId = SessionIds.DeriveConversation(
+                sessionKey,
+                e.ProjectId,
+                e.IdentifyActorGivenId,
+                e.Timestamp));
         }
 
         var result = _result;
