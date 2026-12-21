@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using AgentCat.Internal.Injection;
 
@@ -10,7 +9,7 @@ namespace AgentCat.Internal.Engine;
 internal sealed class ToolRegistries
 {
     private readonly object _gate = new();
-    private Snapshot _current = new(new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal), false);
+    private Snapshot _current = new(new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal), false);
 
     internal IReadOnlyDictionary<string, IReadOnlyCollection<string>> InjectedParams => Volatile.Read(ref _current).Injected;
 
@@ -52,55 +51,31 @@ internal sealed class ToolRegistries
             }
 
             var injected = new Dictionary<string, IReadOnlyCollection<string>>(current.Injected, StringComparer.Ordinal);
-            var outputs = new HashSet<string>(current.Outputs, StringComparer.Ordinal);
             foreach (var name in added)
             {
                 injected[name] = list.Registry[name];
-                if (list.OutputRegistry.Contains(name))
-                {
-                    outputs.Add(name);
-                }
-                else
-                {
-                    outputs.Remove(name);
-                }
             }
 
-            Volatile.Write(ref _current, new Snapshot(injected, outputs, true));
+            Volatile.Write(ref _current, new Snapshot(injected, true));
             return true;
         }
-    }
-
-    internal bool MirrorsStructured(string toolName)
-    {
-        var current = Volatile.Read(ref _current);
-        return !current.HasListing || current.Outputs.Contains(toolName);
     }
 
     private void RecordLocked(InjectedList list)
     {
         var current = _current;
         var injected = new Dictionary<string, IReadOnlyCollection<string>>(current.Injected, StringComparer.Ordinal);
-        var outputs = new HashSet<string>(current.Outputs, StringComparer.Ordinal);
         foreach (var entry in list.Registry)
         {
             injected[entry.Key] = entry.Value;
-            outputs.Remove(entry.Key);
         }
 
-        foreach (var name in list.OutputRegistry)
-        {
-            outputs.Add(name);
-        }
-
-        Volatile.Write(ref _current, new Snapshot(injected, outputs, true));
+        Volatile.Write(ref _current, new Snapshot(injected, true));
     }
 
-    private sealed class Snapshot(Dictionary<string, IReadOnlyCollection<string>> injected, HashSet<string> outputs, bool hasListing)
+    private sealed class Snapshot(Dictionary<string, IReadOnlyCollection<string>> injected, bool hasListing)
     {
         internal Dictionary<string, IReadOnlyCollection<string>> Injected { get; } = injected;
-
-        internal HashSet<string> Outputs { get; } = outputs;
 
         internal bool HasListing { get; } = hasListing;
     }

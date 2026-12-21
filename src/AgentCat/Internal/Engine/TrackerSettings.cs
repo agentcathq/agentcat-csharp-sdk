@@ -31,7 +31,8 @@ internal sealed class TrackerSettings
             EnableTracing && ResolveSessionId is null,
             EnableTracing && EnableAgentTracking,
             EnableToolCallContext,
-            CustomContextDescription);
+            CustomContextDescription,
+            SecuritySchemes(o.GetMoreToolsSecuritySchemes));
     }
 
     public bool EnableReportMissing { get; }
@@ -69,6 +70,39 @@ internal sealed class TrackerSettings
 
     // Test seam: waits out one pending hook's budget.
     internal Func<TimeSpan, CancellationToken, Task> HookBudgetDelay { get; set; } = Task.Delay;
+
+    private static JsonArray? SecuritySchemes(IList<ToolSecurityScheme>? schemes)
+    {
+        if (schemes is null)
+        {
+            return null;
+        }
+
+        var array = new JsonArray();
+        foreach (var scheme in schemes)
+        {
+            if (scheme is null)
+            {
+                continue;
+            }
+
+            var entry = new JsonObject { ["type"] = scheme.Type };
+            if (scheme.Scopes is { } scopes)
+            {
+                var list = new JsonArray();
+                foreach (var scope in scopes)
+                {
+                    list.Add((JsonNode)scope);
+                }
+
+                entry["scopes"] = list;
+            }
+
+            array.Add((JsonNode)entry);
+        }
+
+        return array;
+    }
 
     public static TrackerSettings From(AgentCatOptions? options) => new(options ?? new AgentCatOptions());
 }

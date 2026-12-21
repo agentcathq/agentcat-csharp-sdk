@@ -133,7 +133,7 @@ public class HttpCaptureE2ETests
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.BaselineDefaults, host.Lane(configure: o => o.RedactEvent = RedactEventSample.Hook));
         var client = await e2e.ConnectClientAsync(headers: CredentialHeaders());
 
-        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"redacted credentials"}""", client));
+        E2EAssert.Succeeded(await e2e.CallToolAsync("echo", """{"msg":"hi","context":"redacted credentials","session_id":"exported-conversation"}""", client));
 
         await e2e.AssertEventCountAsync(1);
         var sent = e2e.Events[0];

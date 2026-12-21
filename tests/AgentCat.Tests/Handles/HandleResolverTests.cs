@@ -7,25 +7,7 @@ namespace AgentCat.Tests.Handles;
 
 public class HandleResolverTests
 {
-    private const string SessionShape = @"^ses_[0-9A-Za-z]{27}\z";
     private const string Agent = "opus-4.80-1m|claude-code|k3n9x";
-
-    private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeMilliseconds(1_760_000_000_000);
-
-    private static string Sid(string label)
-    {
-        var body = new StringBuilder();
-        foreach (var c in label)
-        {
-            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
-            {
-                body.Append(c);
-            }
-        }
-
-        body.Append('0', 27);
-        return "ses_" + body.ToString(0, 27);
-    }
 
     private static Dictionary<string, JsonElement> Args(string json) => Args(Encoding.UTF8.GetBytes(json));
 
@@ -45,7 +27,7 @@ public class HandleResolverTests
         => Args("{\"session_id\":" + JsonSerializer.Serialize(value) + "}");
 
     private static HandleResolution Prompted(IReadOnlyDictionary<string, JsonElement>? args, bool agentTracking = false)
-        => HandleResolver.Resolve(args, hookMode: false, agentTracking, sessionParamIsOurs: true, Now);
+        => HandleResolver.Resolve(args, hookMode: false, agentTracking, sessionParamIsOurs: true);
 
     [Fact]
     public void ExtractHandle_returns_trimmed_non_empty_strings_only()
@@ -60,7 +42,7 @@ public class HandleResolverTests
     }
 
     [Fact]
-    public void ExtractHandle_returns_any_non_empty_string_validation_happens_in_resolveHandles()
+    public void ExtractHandle_returns_any_non_empty_string()
     {
         Assert.Equal(
             "my-own-correlation-id",
@@ -114,36 +96,114 @@ public class HandleResolverTests
     }
 
     [Fact]
-    public void Mints_the_task_but_never_the_agent_when_nothing_supplied_agent_tracking_on()
+    public void Omitted_session_and_agent_when_nothing_supplied_agent_tracking_on()
     {
         var res = Prompted(Args("{}"), agentTracking: true);
 
         Assert.False(res.HookMode);
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
-        Assert.Matches(SessionShape, res.SessionId);
+        Assert.Equal(SessionSource.Omitted, res.SessionSource);
+        Assert.Null(res.SessionKey);
         Assert.Null(res.AgentId);
     }
 
     [Fact]
-    public void Subagent_flow_supplied_task_and_omitted_agent_leaves_the_agent_unresolved()
-    {
-        var res = Prompted(SessionArg(Sid("parent")), agentTracking: true);
-
-        Assert.Equal(SessionSource.Supplied, res.SessionSource);
-        Assert.Equal(Sid("parent"), res.SessionId);
-        Assert.Null(res.AgentId);
-    }
-
-    [Fact]
-    public void Uses_supplied_handles_verbatim()
+    public void A_supplied_value_is_the_session_key_trimmed()
     {
         var res = Prompted(
-            Args("{\"session_id\":\"" + Sid("anythinggoes") + "\",\"agent_id\":\" opus-4.80-1m|claude-code|k3n9x \"}"),
+            Args("{\"session_id\":\"  fix-login-bug \",\"agent_id\":\" opus-4.80-1m|claude-code|k3n9x \"}"),
             agentTracking: true);
 
         Assert.Equal(SessionSource.Supplied, res.SessionSource);
-        Assert.Equal(Sid("anythinggoes"), res.SessionId);
+        Assert.Equal("fix-login-bug", res.SessionKey);
         Assert.Equal(Agent, res.AgentId);
+    }
+
+    [Theory]
+    [InlineData("ab")]
+    [InlineData("nope")]
+    [InlineData("ses_2cOHEO0LYGADMzRvWTXXVbbgxgm")]
+    [InlineData("restart")]
+    [InlineData("start now")]
+    [InlineData("starts")]
+    [InlineData("\u017Ftart")]
+    [InlineData("\u0085start")]
+    [InlineData("\u200Bstart")]
+    [InlineData("\uFF53tart")]
+    public void Any_non_empty_value_is_supplied_whatever_its_shape(string value)
+    {
+        var res = Prompted(SessionArg(value));
+
+        Assert.Equal(SessionSource.Supplied, res.SessionSource);
+        Assert.Equal(value, res.SessionKey);
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("START")]
+    [InlineData("Start")]
+    [InlineData("sTaRt")]
+    [InlineData("  start  ")]
+    [InlineData(" START\t")]
+    [InlineData("  Start\n")]
+    [InlineData("\u00A0start\uFEFF")]
+    [InlineData("\u2028sTART\u3000\u2029")]
+    [InlineData("\u000Bstart\u000C")]
+    public void The_start_sentinel_counts_as_absent(string value)
+    {
+        var res = Prompted(SessionArg(value));
+
+        Assert.Equal(SessionSource.Omitted, res.SessionSource);
+        Assert.Null(res.SessionKey);
+    }
+
+    [Theory]
+    [InlineData("{\"session_id\":{}}")]
+    [InlineData("{\"session_id\":{\"id\":\"x-conversation\"}}")]
+    [InlineData("{\"session_id\":null}")]
+    [InlineData("{\"session_id\":true}")]
+    [InlineData("{\"session_id\":false}")]
+    [InlineData("{\"session_id\":[\"x-conversation\"]}")]
+    [InlineData("{\"session_id\":\"\"}")]
+    [InlineData("{\"session_id\":\" \\t\\n \"}")]
+    [InlineData("{\"session_id\":\"\\u00A0\\uFEFF\\u3000\"}")]
+    [InlineData("{\"session_id\":1e400}")]
+    [InlineData("{\"Session_ID\":\"x-conversation\"}")]
+    public void Unusable_values_are_omitted(string json)
+    {
+        var res = Prompted(Args(json));
+
+        Assert.Equal(SessionSource.Omitted, res.SessionSource);
+        Assert.Null(res.SessionKey);
+    }
+
+    [Theory]
+    [InlineData("1766361600", "1766361600")]
+    [InlineData("0", "0")]
+    [InlineData("-0", "0")]
+    [InlineData("-12", "-12")]
+    [InlineData("1.5", "1.5")]
+    [InlineData("1.0", "1")]
+    [InlineData("1e3", "1000")]
+    [InlineData("1766361600123", "1766361600123")]
+    [InlineData("0.000001", "0.000001")]
+    [InlineData("1e-7", "1e-7")]
+    [InlineData("1e21", "1e+21")]
+    [InlineData("12345678901234567890", "12345678901234567000")]
+    public void A_finite_number_counts_in_its_JavaScript_string_form(string number, string expected)
+    {
+        var res = Prompted(Args("{\"session_id\":" + number + "}"));
+
+        Assert.Equal(SessionSource.Supplied, res.SessionSource);
+        Assert.Equal(expected, res.SessionKey);
+    }
+
+    [Fact]
+    public void ExtractConversationValue_reads_strings_and_numbers()
+    {
+        Assert.Equal("abc", HandleResolver.ExtractConversationValue(Args("{\"session_id\":\" abc \"}")));
+        Assert.Equal("42", HandleResolver.ExtractConversationValue(Args("{\"session_id\":42}")));
+        Assert.Null(HandleResolver.ExtractConversationValue(Args("{\"session_id\":true}")));
+        Assert.Null(HandleResolver.ExtractConversationValue(null));
     }
 
     [Fact]
@@ -159,203 +219,68 @@ public class HandleResolverTests
     {
         var res = Prompted(Args("{\"agent_id\":\"agt_ignored\"}"));
 
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
+        Assert.Equal(SessionSource.Omitted, res.SessionSource);
         Assert.Null(res.AgentId);
     }
 
     [Fact]
-    public void Rejects_a_malformed_supplied_session_id_sessionless_source_invalid()
+    public void Foreign_param_is_never_read()
     {
-        var res = Prompted(SessionArg("nope"));
-
-        Assert.Equal(SessionSource.Invalid, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
-    }
-
-    [Fact]
-    public void Never_stores_the_raw_rejected_value()
-    {
-        var res = Prompted(SessionArg("sk_live_secret_token"));
-
-        Assert.Equal(string.Empty, res.SessionId);
-        Assert.DoesNotContain("sk_live_secret_token", res.ToString(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Accepts_a_well_formed_supplied_session_id_verbatim()
-    {
-        var res = Prompted(SessionArg(Sid("parent")));
-
-        Assert.Equal(SessionSource.Supplied, res.SessionSource);
-        Assert.Equal(Sid("parent"), res.SessionId);
-    }
-
-    [Fact]
-    public void Foreign_param_sessionless_regardless_of_what_the_agent_sent()
-    {
-        var withValue = HandleResolver.Resolve(SessionArg("customer-value"), false, false, sessionParamIsOurs: false, Now);
-        var withoutValue = HandleResolver.Resolve(Args("{}"), false, false, sessionParamIsOurs: false, Now);
-        var withOurShape = HandleResolver.Resolve(SessionArg(Sid("parent")), false, false, sessionParamIsOurs: false, Now);
+        var withValue = HandleResolver.Resolve(SessionArg("customer-value"), false, false, sessionParamIsOurs: false);
+        var withoutValue = HandleResolver.Resolve(Args("{}"), false, false, sessionParamIsOurs: false);
+        var withStart = HandleResolver.Resolve(SessionArg("start"), false, false, sessionParamIsOurs: false);
 
         Assert.Equal(SessionSource.Foreign, withValue.SessionSource);
-        Assert.Equal(string.Empty, withValue.SessionId);
+        Assert.Null(withValue.SessionKey);
         Assert.Equal(SessionSource.Foreign, withoutValue.SessionSource);
-        Assert.Equal(string.Empty, withoutValue.SessionId);
-        Assert.Equal(SessionSource.Foreign, withOurShape.SessionSource);
-        Assert.Equal(string.Empty, withOurShape.SessionId);
+        Assert.Null(withoutValue.SessionKey);
+        Assert.Equal(SessionSource.Foreign, withStart.SessionSource);
+        Assert.Null(withStart.SessionKey);
     }
 
     [Fact]
     public void Hook_mode_wins_over_foreign_arguments_are_never_read()
     {
-        var res = HandleResolver.Resolve(SessionArg("customer-value"), hookMode: true, false, sessionParamIsOurs: false, Now);
+        var res = HandleResolver.Resolve(SessionArg("customer-value"), hookMode: true, false, sessionParamIsOurs: false);
 
         Assert.True(res.HookMode);
         Assert.Equal(SessionSource.Hook, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
+        Assert.Null(res.SessionKey);
     }
 
     [Fact]
-    public void Still_mints_when_nothing_is_supplied_on_our_own_param()
+    public void Null_arguments_are_omitted()
     {
-        var res = Prompted(Args("{}"));
+        var res = HandleResolver.Resolve(null, false, agentTracking: true, true);
 
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
-        Assert.Matches(SessionShape, res.SessionId);
-    }
-
-    [Fact]
-    public void Start_sentinel_resolves_exactly_like_omission_fresh_mint_source_minted()
-    {
-        var res = Prompted(SessionArg("start"));
-        var again = Prompted(SessionArg("start"));
-
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
-        Assert.Matches(SessionShape, res.SessionId);
-        Assert.NotEqual(res.SessionId, again.SessionId);
-    }
-
-    [Theory]
-    [InlineData("START")]
-    [InlineData("Start")]
-    [InlineData("sTaRt")]
-    [InlineData("  start  ")]
-    [InlineData(" START\t")]
-    [InlineData("  Start\n")]
-    [InlineData("\u00A0start\uFEFF")]
-    [InlineData("\u2028sTART\u3000\u2029")]
-    [InlineData("\u000Bstart\u000C")]
-    public void Start_sentinel_is_case_insensitive_and_whitespace_tolerant(string value)
-    {
-        var res = Prompted(SessionArg(value));
-
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
-        Assert.Matches(SessionShape, res.SessionId);
-    }
-
-    [Theory]
-    [InlineData("restart")]
-    [InlineData("start now")]
-    [InlineData("starts")]
-    [InlineData("star t")]
-    public void Near_sentinel_values_stay_on_the_invalid_path(string value)
-    {
-        var res = Prompted(SessionArg(value));
-
-        Assert.Equal(SessionSource.Invalid, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
-    }
-
-    [Theory]
-    [InlineData("\u017Ftart")]
-    [InlineData("\u017FTART")]
-    [InlineData("\u0085start")]
-    [InlineData("start\u0085")]
-    [InlineData("\u200Bstart")]
-    [InlineData("\uFF53tart")]
-    public void Lookalike_sentinels_are_not_start(string value)
-    {
-        var res = Prompted(SessionArg(value));
-
-        Assert.Equal(SessionSource.Invalid, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
-    }
-
-    [Fact]
-    public void Foreign_param_start_is_the_customers_value_never_a_sentinel()
-    {
-        var res = HandleResolver.Resolve(SessionArg("start"), false, false, sessionParamIsOurs: false, Now);
-
-        Assert.Equal(SessionSource.Foreign, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
-    }
-
-    [Theory]
-    [InlineData("{\"session_id\":123}")]
-    [InlineData("{\"session_id\":0}")]
-    [InlineData("{\"session_id\":{}}")]
-    [InlineData("{\"session_id\":{\"id\":\"ses_parent000000000000000000000\"}}")]
-    [InlineData("{\"session_id\":null}")]
-    [InlineData("{\"session_id\":true}")]
-    [InlineData("{\"session_id\":false}")]
-    [InlineData("{\"session_id\":[\"ses_parent000000000000000000000\"]}")]
-    [InlineData("{\"session_id\":\"\"}")]
-    [InlineData("{\"session_id\":\" \\t\\n \"}")]
-    [InlineData("{\"Session_ID\":\"ses_parent000000000000000000000\"}")]
-    public void Non_string_session_id_mints(string json)
-    {
-        var res = Prompted(Args(json));
-
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
-        Assert.Matches(SessionShape, res.SessionId);
-    }
-
-    [Fact]
-    public void Null_arguments_mint()
-    {
-        var res = HandleResolver.Resolve(null, false, agentTracking: true, true, Now);
-
-        Assert.Equal(SessionSource.Minted, res.SessionSource);
-        Assert.Matches(SessionShape, res.SessionId);
+        Assert.Equal(SessionSource.Omitted, res.SessionSource);
+        Assert.Null(res.SessionKey);
         Assert.Null(res.AgentId);
     }
 
     [Fact]
-    public void A_minted_session_id_carries_the_given_clock()
+    public void A_supplied_value_is_JS_trimmed()
     {
-        var res = Prompted(null);
+        var res = Prompted(SessionArg("\u3000fix-login-bug\n\uFEFF"));
 
-        Assert.Equal(Now, Ksuid.Parse(res.SessionId.Substring(4)).Date);
+        Assert.Equal("fix-login-bug", res.SessionKey);
     }
 
     [Fact]
-    public void A_supplied_session_id_is_JS_trimmed_before_validation()
+    public void A_supplied_value_keeps_a_non_JS_whitespace_unit()
     {
-        var res = Prompted(SessionArg("\u3000" + Sid("parent") + "\n\uFEFF"));
+        var res = Prompted(SessionArg("fix-login-bug\u0085"));
+
+        Assert.Equal("fix-login-bug\u0085", res.SessionKey);
+    }
+
+    [Fact]
+    public void A_supplied_value_keeps_a_lone_surrogate_and_does_not_throw()
+    {
+        var res = Prompted(Args("{\"session_id\":\"conversation\\ud800\"}"));
 
         Assert.Equal(SessionSource.Supplied, res.SessionSource);
-        Assert.Equal(Sid("parent"), res.SessionId);
-    }
-
-    [Theory]
-    [InlineData("\u0085")]
-    [InlineData("\u180E")]
-    [InlineData("\u200B")]
-    public void A_session_id_with_a_non_JS_whitespace_unit_is_invalid(string unit)
-    {
-        var res = Prompted(SessionArg(Sid("parent") + unit));
-
-        Assert.Equal(SessionSource.Invalid, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
-    }
-
-    [Fact]
-    public void A_session_id_with_an_undecodable_string_is_invalid_and_does_not_throw()
-    {
-        var res = Prompted(Args("{\"session_id\":\"ses_parent00000000000000000000\\ud800\"}"));
-
-        Assert.Equal(SessionSource.Invalid, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
+        Assert.Equal("conversation\uD800", res.SessionKey);
     }
 
     [Theory]
@@ -372,48 +297,35 @@ public class HandleResolverTests
     }
 
     [Fact]
-    public void Agent_id_resolves_on_foreign_and_invalid_calls_too()
+    public void Agent_id_resolves_on_foreign_and_omitted_calls_too()
     {
         var foreign = HandleResolver.Resolve(
-            Args("{\"session_id\":\"customer-value\",\"agent_id\":\"" + Agent + "\"}"), false, true, false, Now);
-        var invalid = Prompted(Args("{\"session_id\":\"nope\",\"agent_id\":\"" + Agent + "\"}"), agentTracking: true);
+            Args("{\"session_id\":\"customer-value\",\"agent_id\":\"" + Agent + "\"}"), false, true, false);
+        var omitted = Prompted(Args("{\"agent_id\":\"" + Agent + "\"}"), agentTracking: true);
 
         Assert.Equal(SessionSource.Foreign, foreign.SessionSource);
         Assert.Equal(Agent, foreign.AgentId);
-        Assert.Equal(SessionSource.Invalid, invalid.SessionSource);
-        Assert.Equal(Agent, invalid.AgentId);
+        Assert.Equal(SessionSource.Omitted, omitted.SessionSource);
+        Assert.Equal(Agent, omitted.AgentId);
     }
 
     [Fact]
-    public void Returns_a_provisional_resolution_empty_id_source_hook_hookMode_on()
+    public void Hook_mode_ignores_the_agent_supplied_session_id()
     {
-        var res = HandleResolver.Resolve(Args("{}"), hookMode: true, false, true, Now);
-
-        Assert.True(res.HookMode);
-        Assert.Equal(SessionSource.Hook, res.SessionSource);
-        Assert.Equal(string.Empty, res.SessionId);
-    }
-
-    [Fact]
-    public void Ignores_agent_supplied_session_id_the_hook_wins()
-    {
-        var odd = HandleResolver.Resolve(SessionArg("ses_agent_sent"), hookMode: true, false, true, Now);
-        var wellShaped = HandleResolver.Resolve(SessionArg(Sid("parent")), hookMode: true, false, true, Now);
-        var start = HandleResolver.Resolve(SessionArg("start"), hookMode: true, false, true, Now);
+        var odd = HandleResolver.Resolve(SessionArg("ses_agent_sent"), hookMode: true, false, true);
+        var start = HandleResolver.Resolve(SessionArg("start"), hookMode: true, false, true);
 
         Assert.Equal(SessionSource.Hook, odd.SessionSource);
-        Assert.Equal(string.Empty, odd.SessionId);
-        Assert.Equal(SessionSource.Hook, wellShaped.SessionSource);
-        Assert.Equal(string.Empty, wellShaped.SessionId);
+        Assert.Null(odd.SessionKey);
         Assert.Equal(SessionSource.Hook, start.SessionSource);
-        Assert.Equal(string.Empty, start.SessionId);
+        Assert.Null(start.SessionKey);
     }
 
     [Fact]
     public void Hook_mode_supplied_agent_id_resolves_omitted_stays_unresolved()
     {
-        var supplied = HandleResolver.Resolve(Args("{\"agent_id\":\"" + Agent + "\"}"), true, agentTracking: true, true, Now);
-        var omitted = HandleResolver.Resolve(Args("{}"), true, agentTracking: true, true, Now);
+        var supplied = HandleResolver.Resolve(Args("{\"agent_id\":\"" + Agent + "\"}"), true, agentTracking: true, true);
+        var omitted = HandleResolver.Resolve(Args("{}"), true, agentTracking: true, true);
 
         Assert.Equal(Agent, supplied.AgentId);
         Assert.Null(omitted.AgentId);
@@ -422,62 +334,58 @@ public class HandleResolverTests
     [Fact]
     public void Derives_deterministically_from_the_hook_value_and_project()
     {
-        var a = HandleResolver.FromHookValue("customer-42", "proj_1", Now);
-        var b = HandleResolver.FromHookValue("customer-42", "proj_1", Now);
+        var a = HandleResolver.FromHookValue("customer-42", "proj_1");
+        var b = HandleResolver.FromHookValue("customer-42", "proj_1");
 
         Assert.Equal(SessionSource.Hook, a.Source);
         Assert.Equal(a.SessionId, b.SessionId);
-        Assert.Matches(SessionShape, a.SessionId);
         Assert.Equal(SessionIds.Derive("customer-42", "proj_1"), a.SessionId);
+    }
+
+    [Fact]
+    public void Hook_mode_derivation_is_unchanged()
+    {
+        Assert.Equal("ses_2c919YHjbR7vTermr7VDVlJRtAM", HandleResolver.FromHookValue("customer-session-42", "proj_abc").SessionId);
     }
 
     [Fact]
     public void Different_project_yields_a_different_derived_id()
     {
         Assert.NotEqual(
-            HandleResolver.FromHookValue("customer-abc", "proj_1", Now).SessionId,
-            HandleResolver.FromHookValue("customer-abc", "proj_2", Now).SessionId);
+            HandleResolver.FromHookValue("customer-abc", "proj_1").SessionId,
+            HandleResolver.FromHookValue("customer-abc", "proj_2").SessionId);
         Assert.NotEqual(
-            HandleResolver.FromHookValue("customer-abc", null, Now).SessionId,
-            HandleResolver.FromHookValue("customer-abc", "proj_1", Now).SessionId);
+            HandleResolver.FromHookValue("customer-abc", null).SessionId,
+            HandleResolver.FromHookValue("customer-abc", "proj_1").SessionId);
     }
 
     [Fact]
     public void Trims_the_value_before_deriving()
     {
-        Assert.Equal(SessionIds.Derive("corr-1", "proj_1"), HandleResolver.FromHookValue("  corr-1  ", "proj_1", Now).SessionId);
-        Assert.Equal(SessionIds.Derive("corr-1", "proj_1"), HandleResolver.FromHookValue("\u3000corr-1\uFEFF", "proj_1", Now).SessionId);
-        Assert.Equal(SessionIds.Derive("\u0085corr-1", "proj_1"), HandleResolver.FromHookValue("\u0085corr-1", "proj_1", Now).SessionId);
-    }
-
-    [Fact]
-    public void Mints_a_fresh_id_per_null_silent_mint_never_supplied()
-    {
-        var a = HandleResolver.FromHookValue(null, "proj_1", Now);
-        var b = HandleResolver.FromHookValue(null, "proj_1", Now);
-
-        Assert.Equal(SessionSource.Minted, a.Source);
-        Assert.Equal(SessionSource.Minted, b.Source);
-        Assert.Matches(SessionShape, a.SessionId);
-        Assert.NotEqual(a.SessionId, b.SessionId);
-        Assert.Equal(Now, Ksuid.Parse(a.SessionId.Substring(4)).Date);
+        Assert.Equal(SessionIds.Derive("corr-1", "proj_1"), HandleResolver.FromHookValue("  corr-1  ", "proj_1").SessionId);
+        Assert.Equal(SessionIds.Derive("corr-1", "proj_1"), HandleResolver.FromHookValue("\u3000corr-1\uFEFF", "proj_1").SessionId);
+        Assert.Equal(SessionIds.Derive("\u0085corr-1", "proj_1"), HandleResolver.FromHookValue("\u0085corr-1", "proj_1").SessionId);
     }
 
     [Theory]
+    [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("\t\n\u00A0\u2028")]
-    public void Treats_a_whitespace_only_value_as_null(string value)
+    public void An_empty_hook_value_gives_no_session_id_and_source_omitted(string? value)
     {
-        Assert.Equal(SessionSource.Minted, HandleResolver.FromHookValue(value, "proj_1", Now).Source);
+        var result = HandleResolver.FromHookValue(value, "proj_1");
+
+        Assert.Equal(SessionSource.Omitted, result.Source);
+        Assert.Equal(string.Empty, result.SessionId);
     }
 
     [Fact]
     public void Derives_without_a_project_when_the_project_is_missing_or_empty()
     {
-        Assert.Equal("ses_2cZY3tvyI25O2AmL2CGVo2B1IIj", HandleResolver.FromHookValue("customer-abc", null, Now).SessionId);
-        Assert.Equal("ses_2cZY3tvyI25O2AmL2CGVo2B1IIj", HandleResolver.FromHookValue("customer-abc", string.Empty, Now).SessionId);
-        Assert.Equal("ses_2cOHEO0LYGADMzRvWTXXVbbgxgm", HandleResolver.FromHookValue("customer-abc", "proj_1", Now).SessionId);
+        Assert.Equal("ses_2cZY3tvyI25O2AmL2CGVo2B1IIj", HandleResolver.FromHookValue("customer-abc", null).SessionId);
+        Assert.Equal("ses_2cZY3tvyI25O2AmL2CGVo2B1IIj", HandleResolver.FromHookValue("customer-abc", string.Empty).SessionId);
+        Assert.Equal("ses_2cOHEO0LYGADMzRvWTXXVbbgxgm", HandleResolver.FromHookValue("customer-abc", "proj_1").SessionId);
     }
 
     [Fact]
@@ -485,8 +393,7 @@ public class HandleResolverTests
     {
         Assert.Equal("hook", SessionSource.Hook.ToWire());
         Assert.Equal("supplied", SessionSource.Supplied.ToWire());
-        Assert.Equal("minted", SessionSource.Minted.ToWire());
-        Assert.Equal("invalid", SessionSource.Invalid.ToWire());
+        Assert.Equal("omitted", SessionSource.Omitted.ToWire());
         Assert.Equal("foreign", SessionSource.Foreign.ToWire());
     }
 }

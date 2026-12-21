@@ -5,5 +5,4 @@ namespace AgentCat.Internal.Injection;
 
 internal sealed record InjectedList(
     IReadOnlyList<JsonObject?> Tools,
-    IReadOnlyDictionary<string, IReadOnlyCollection<string>> Registry,
-    IReadOnlyCollection<string> OutputRegistry);
+    IReadOnlyDictionary<string, IReadOnlyCollection<string>> Registry);

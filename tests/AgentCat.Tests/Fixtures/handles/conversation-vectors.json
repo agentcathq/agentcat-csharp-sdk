@@ -1,0 +1,74 @@
+[
+  {
+    "value": "fix-login-bug",
+    "projectId": "proj_abc",
+    "actorId": "user-1",
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"fix-login-bug\",\"proj_abc\",\"user-1\",\"2026-12-21\"]",
+    "sessionId": "ses_2c4WrzCvn46X8P0oaqtxlQzqn5b"
+  },
+  {
+    "value": "fix-login-bug",
+    "projectId": "proj_abc",
+    "actorId": null,
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"fix-login-bug\",\"proj_abc\",\"\",\"2026-12-21\"]",
+    "sessionId": "ses_2bukOKpFdv94B4gdzXGEsl6mWBL"
+  },
+  {
+    "value": "fix-login-bug",
+    "projectId": null,
+    "actorId": null,
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"fix-login-bug\",\"\",\"\",\"2026-12-21\"]",
+    "sessionId": "ses_2bTpVmIFpy1xoPHmjaKvUicFz9r"
+  },
+  {
+    "value": "fix-login-bug",
+    "projectId": "proj_abc",
+    "actorId": "user-1",
+    "timestamp": "2026-12-22T00:00:00.000Z",
+    "hashInput": "[\"conversation\",\"fix-login-bug\",\"proj_abc\",\"user-1\",\"2026-12-22\"]",
+    "sessionId": "ses_2bgM3puT2VJNeg5e65Dca6l0l6z"
+  },
+  {
+    "value": "1766361600",
+    "projectId": "proj_abc",
+    "actorId": "user-1",
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"1766361600\",\"proj_abc\",\"user-1\",\"2026-12-21\"]",
+    "sessionId": "ses_2ausTvp11ZY1BWxzrbUWSKDW5BC"
+  },
+  {
+    "value": "café \"quoted\" \\ back\ttab",
+    "projectId": "proj_abc",
+    "actorId": "用户",
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"café \\\"quoted\\\" \\\\ back\\ttab\",\"proj_abc\",\"用户\",\"2026-12-21\"]",
+    "sessionId": "ses_2aWjT7FG4f96zyKq2CkavPGxaW5"
+  },
+  {
+    "value": "emoji-😀-slug",
+    "projectId": "proj_abc",
+    "actorId": "a/b<c>&d",
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"emoji-😀-slug\",\"proj_abc\",\"a/b<c>&d\",\"2026-12-21\"]",
+    "sessionId": "ses_2cHZgLgHCOteN2Ix0DiV5VX5Hb0"
+  },
+  {
+    "value": "ctl-\u0001-\u001f-- - -end",
+    "projectId": "proj_abc",
+    "actorId": "u",
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"ctl-\\u0001-\\u001f-- - -end\",\"proj_abc\",\"u\",\"2026-12-21\"]",
+    "sessionId": "ses_2azgQkFT8pDR66xBBciVEmsqsrc"
+  },
+  {
+    "value": "lone-\ud800-surrogate",
+    "projectId": "proj_abc",
+    "actorId": "u",
+    "timestamp": "2026-12-21T23:59:59.999Z",
+    "hashInput": "[\"conversation\",\"lone-\\ud800-surrogate\",\"proj_abc\",\"u\",\"2026-12-21\"]",
+    "sessionId": "ses_2cPhCnTU4rbqUno8PyaufJJsktv"
+  }
+]

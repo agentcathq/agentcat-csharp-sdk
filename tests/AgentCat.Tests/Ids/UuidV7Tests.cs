@@ -8,9 +8,9 @@ public class UuidV7Tests
 {
     private const string UuidV7Shape = @"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z";
 
-    private readonly string _realSessionId = SessionIds.NewSessionId(DateTimeOffset.UtcNow);
+    private readonly string _realSessionId = "ses_" + Ksuid.NewRandom(DateTimeOffset.UtcNow);
 
-    private static string NewSessionId() => SessionIds.NewSessionId(DateTimeOffset.UtcNow);
+    private static string NewSessionId() => "ses_" + Ksuid.NewRandom(DateTimeOffset.UtcNow);
 
     private static string RawHex(string uuid) => uuid.Replace("-", string.Empty);
 

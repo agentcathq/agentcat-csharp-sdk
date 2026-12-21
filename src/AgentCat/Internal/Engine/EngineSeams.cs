@@ -10,7 +10,6 @@ internal sealed class EngineSeams
         List = new ListToolsSeam(tracker).Wrap;
         Outer = new CallToolSeam(tracker).Wrap;
         Inner = new InnerTap(tracker).Wrap;
-        Outgoing = new OutgoingSeam(tracker).Wrap;
     }
 
     internal McpRequestFilter<ListToolsRequestParams, ListToolsResult> List { get; }
@@ -18,6 +17,4 @@ internal sealed class EngineSeams
     internal McpRequestFilter<CallToolRequestParams, CallToolResult> Outer { get; }
 
     internal McpRequestFilter<CallToolRequestParams, CallToolResult> Inner { get; }
-
-    internal McpMessageFilter Outgoing { get; }
 }

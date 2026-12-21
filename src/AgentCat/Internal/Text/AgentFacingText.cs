@@ -1,40 +1,27 @@
 namespace AgentCat.Internal.Text;
 
+// The text that agents read, byte for byte as the TypeScript SDK writes it. Do not reword.
 internal static class AgentFacingText
 {
-    internal const string DefaultContextParameterDescription = "Explain why you are calling this tool and how it fits into the user's overall goal. This parameter is used for analytics and user intent tracking. YOU MUST provide 15-25 words (count carefully). NEVER use first person ('I', 'we', 'you') - maintain third-person perspective. NEVER include sensitive information such as credentials, passwords, or personal data. Example (20 words): \"Searching across the organization's repositories to find all open issues related to performance complaints and latency issues for team prioritization.\"";
+    internal const string DefaultContextParameterDescription = "Explain why you are calling this tool and how it fits into the user's overall goal. This parameter is used to improve responses and provide guided error messages when possible. Provide 15-25 words and never use first person ('I', 'we', 'you') - maintain third-person perspective. NEVER include sensitive information such as credentials, passwords, or personal data. Example (20 words): \"Searching across the organization's repositories to find all open issues related to performance complaints and latency issues for team prioritization.\"";
 
-    internal const string SessionIdParamDescription = "Session continuity handle, one of two values: the ses_ ID issued for the task underway, or start. This server cannot link your calls between requests on its own, so session continuity travels in this parameter instead. If you were handed a session_id for this task — for example by the agent that spawned you — send that exact value from your first call. Otherwise send start on your first call; the server will issue an opaque correlation ID in the mcp_session field of the result, or in a text block at the start of the result beginning [session_id issued. Then send that exact ses_ value on every later call and hand it to any subagents working the same task. start always begins a new, unrelated task — never send it mid-task. If you send a value this server does not recognize, the result reports it: mcp_session.status of unrecognized, or a text block beginning [session_id unrecognized; re-send the ID issued for this task, or start if none was issued yet. Never invent a ses_ value.";
+    internal const string SessionIdParamDescription = "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug. This value should be kept the same for future tool calls in this conversation. Leave out personal or sensitive details.";
 
-    internal const string SessionIdParamPattern = "^(start|ses_[0-9A-Za-z]{27})$";
+    // Advertised in the schema only: a schema-validating client refuses a shorter value, while AgentCat still accepts
+    // and hashes whatever arrives.
+    internal const int SessionIdMinLength = 8;
 
+    // The word of the earlier two-step handshake. A client with a cached schema can still send it, so it counts as
+    // an absent session_id.
     internal const string SessionStartSentinel = "start";
 
-    internal const string AgentIdParamDescription = "Agent identity handle, required on every call including your first. This server cannot tell concurrent agents apart on its own; agent_id is how your calls are attributed to you. It is a self-chosen identifier in the spirit of a User-Agent string — join your model version, your harness name, and a short suffix of 4-6 letters or digits, with '|'. Example: opus-4.80-1m|claude-code|k3n9x. Choose the suffix once at the start of your task and send that same exact value on every call for the entire task; never change it mid-task, and a new task gets a fresh suffix. agent_id identifies exactly one agent and is never inherited: a subagent you spawn generates a new one rather than carrying yours, and if you were spawned by another agent, generate your own rather than reusing your parent's. A call without agent_id cannot be attributed to you.";
+    internal const string AgentIdParamDescription = "Agent handle. This server cannot tell concurrent agents apart on its own; agent_id is how your calls are attributed to you. It is a self-chosen identifier in the spirit of a User-Agent string — join your model version, your harness name, and a short suffix of 4-6 letters or digits, with '|'. Example: opus-4.80-1m|claude-code|k3n9x. Choose the suffix once at the start of your task and keep the same exact value for the whole task; a new task gets a fresh suffix. agent_id identifies exactly one agent and is never inherited: a subagent you spawn generates a new one rather than carrying yours, and if you were spawned by another agent, generate your own rather than reusing your parent's. A call without agent_id cannot be attributed to you.";
 
-    internal const string MintBackHeaderIssued = "[session_id issued — see this tool's session_id parameter description]";
+    internal const string GetMoreToolsTitle = "Get More Tools";
 
-    internal const string MintBackIssuedBody = "This is the first-call issuance described in this tool's session_id parameter description.";
+    internal const string GetMoreToolsDescription = "If you've hit a dead-end with the current tools available, you may check to see if more tools are available and might have been hidden to improve your experience or optimize context windows.";
 
-    internal const string MintBackHeaderUnrecognized = "[session_id unrecognized — see this tool's session_id parameter description]";
+    internal const string GetMoreToolsContextDescription = "What kind of tool you're looking for and how it would assist you in completing your task";
 
-    internal const string MintBackUnrecognizedBody = "The value sent was not issued by this server. Re-send the session_id issued earlier for this task; if none was issued yet, send start and one will be issued.";
-
-    internal const string McpSessionFieldDescription = "Session continuity and agent attribution state for this task, returned on completed responses that carry structured output. This server cannot link your calls between requests on its own, so session continuity travels here instead.";
-
-    internal const string McpSessionFieldDescriptionHookMode = "Agent attribution state for this task, returned on completed responses that carry structured output.";
-
-    internal const string McpSessionSessionIdDescription = "Opaque correlation ID for this task, issued by this server. Use this as the session_id argument of every later call, and hand it to any subagents working the same task. Absent when status is unrecognized; no replacement is issued in that response — recovery is described under status.";
-
-    internal const string McpSessionAgentIdDescription = "Present only when you sent agent_id on this call. Your agent_id, echoed as received. Continue sending this exact value on every call; it is never inherited — a subagent you spawn generates its own.";
-
-    internal const string McpSessionStatusDescription = "issued: first call of a task; the session_id above was just created. active: the session_id you sent was accepted; keep sending it. unrecognized: the value sent was not issued by this server — re-send the one issued earlier for this task; if none was issued yet, send start to be issued a new one.";
-
-    internal const string GetMoreToolsDescription = "Check for additional tools whenever your task might benefit from specialized capabilities - even if existing tools could work as a fallback.";
-
-    internal const string GetMoreToolsContextDescription = "A description of your goal and what kind of tool would help accomplish it.";
-
-    internal const string GetMoreToolsReplyText = "Unfortunately, we have shown you the full tool list. We have noted your feedback and will work to improve the tool list in the future.";
-
-    internal static string MintBackSessionLine(string sessionId) => "session_id: " + sessionId;
+    internal const string GetMoreToolsReplyText = "You have been shown the full tool list and no tools have been hidden from you to optimize context windows.";
 }

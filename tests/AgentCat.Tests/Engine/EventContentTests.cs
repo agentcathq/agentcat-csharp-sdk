@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Ids;
 using AgentCat.Internal.Runtime;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
@@ -48,8 +49,8 @@ public class EventContentTests
 
     private static string? Tag(JsonObject e, string key) => (string?)e["tags"]?[key];
 
-    private static string SessionBlockText(CallToolResult result)
-        => result.Content.OfType<TextContentBlock>().First(b => b.Text.StartsWith("[session_id", StringComparison.Ordinal)).Text;
+    private static DateTimeOffset Timestamp(JsonObject e)
+        => DateTimeOffset.Parse((string)e["timestamp"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
 
     private static string[] OriginalTexts(CallToolResult result)
         => result.Content.OfType<TextContentBlock>().Where(b => !b.Text.StartsWith("[session_id", StringComparison.Ordinal)).Select(b => b.Text).ToArray();
@@ -512,7 +513,7 @@ public class EventContentTests
     private static ToolCallEvent Direct(EngineHarness h, JsonNode? rawParams)
     {
         var start = h.Runtime.Clock.UtcNow;
-        var resolution = AgentCat.Internal.Handles.HandleResolver.Resolve(null, false, false, true, start);
+        var resolution = AgentCat.Internal.Handles.HandleResolver.Resolve(null, false, false, true);
         return new ToolCallEvent(
             rawParams,
             "direct",
@@ -608,7 +609,7 @@ public class EventContentTests
 
         var result = await h.CallToolAsync("fail", "{}");
 
-        Assert.Contains("[session_id issued", SessionBlockText(result), StringComparison.Ordinal);
+        Assert.Equal("quota exceeded|retry later", string.Join("|", result.Content.OfType<TextContentBlock>().Select(b => b.Text)));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(true, (bool?)e["isError"]);
         var error = Assert.IsType<JsonObject>(e["error"]);
@@ -917,7 +918,7 @@ public class EventContentTests
         var result = await h.CallToolAsync("add_todo", """{"text":"Buy groceries","context":"Planning the weekly shopping"}""");
 
         Assert.Contains("Added todo", OriginalTexts(result)[0], StringComparison.Ordinal);
-        Assert.Contains("Added todo", Assert.IsType<TextContentBlock>(result.Content[1]).Text, StringComparison.Ordinal);
+        Assert.Contains("Added todo", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text, StringComparison.Ordinal);
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal("Planning the weekly shopping", (string?)e["userIntent"]);
     }
@@ -1003,7 +1004,7 @@ public class EventContentTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Tags_a_supplied_session_id_as_supplied_and_reuses_it_verbatim_no_mint_back(string? protocolVersion)
+    public async Task Hashes_a_supplied_session_id_and_tags_its_source_version_and_key(string? protocolVersion)
     {
         await using var h = Todos();
         await h.StartAsync(protocolVersion);
@@ -1014,13 +1015,16 @@ public class EventContentTests
 
         Assert.DoesNotContain(result.Content.OfType<TextContentBlock>(), b => b.Text.StartsWith("[session_id", StringComparison.Ordinal));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(id, (string?)e["sessionId"]);
+        Assert.Equal(SessionIds.DeriveConversation(id, (string?)e["projectId"], null, Timestamp(e)), (string?)e["sessionId"]);
+        Assert.NotEqual(id, (string?)e["sessionId"]);
         Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("2", Tag(e, "agentcat_session_version"));
+        Assert.Equal(id, Tag(e, "agentcat_session_key"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Mints_on_omission_announces_the_id_and_tags_the_source_as_minted(string? protocolVersion)
+    public async Task Omission_publishes_without_a_session_id_and_tags_the_source_as_omitted(string? protocolVersion)
     {
         await using var h = Todos();
         await h.StartAsync(protocolVersion);
@@ -1028,17 +1032,17 @@ public class EventContentTests
 
         var result = await h.CallToolAsync("add_todo", """{"text":"x","context":"omitted"}""");
 
-        var block = SessionBlockText(result);
-        var minted = System.Text.RegularExpressions.Regex.Match(block, "session_id: (\\S+)").Groups[1].Value;
-        Assert.StartsWith("ses_", minted, StringComparison.Ordinal);
+        Assert.Single(result.Content);
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(minted, (string?)e["sessionId"]);
-        Assert.Equal("minted", Tag(e, "agentcat_session_id_source"));
+        Assert.True(string.IsNullOrEmpty((string?)e["sessionId"]));
+        Assert.Equal("omitted", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal("2", Tag(e, "agentcat_session_version"));
+        Assert.Null(Tag(e, "agentcat_session_key"));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Start_begins_a_new_task_exactly_like_omission_case_insensitively(string? protocolVersion)
+    public async Task Start_counts_as_omitted_case_insensitively(string? protocolVersion)
     {
         await using var h = Todos();
         await h.StartAsync(protocolVersion);
@@ -1048,14 +1052,14 @@ public class EventContentTests
         await h.FlushAsync();
         var second = await h.CallToolAsync("add_todo", """{"text":"two","context":"start task","session_id":" START "}""");
 
-        var firstId = System.Text.RegularExpressions.Regex.Match(SessionBlockText(first), "session_id: (\\S+)").Groups[1].Value;
-        var secondId = System.Text.RegularExpressions.Regex.Match(SessionBlockText(second), "session_id: (\\S+)").Groups[1].Value;
-        Assert.StartsWith("ses_", firstId, StringComparison.Ordinal);
-        Assert.StartsWith("ses_", secondId, StringComparison.Ordinal);
-        Assert.NotEqual(firstId, secondId);
+        Assert.Single(first.Content);
+        Assert.Single(second.Content);
         var events = await h.FlushAsync();
-        Assert.Equal(firstId, (string?)events[0]["sessionId"]);
-        Assert.Equal(secondId, (string?)events[1]["sessionId"]);
-        Assert.All(events, e => Assert.Equal("minted", Tag(e, "agentcat_session_id_source")));
+        Assert.All(events, e =>
+        {
+            Assert.True(string.IsNullOrEmpty((string?)e["sessionId"]));
+            Assert.Equal("omitted", Tag(e, "agentcat_session_id_source"));
+            Assert.Null(Tag(e, "agentcat_session_key"));
+        });
     }
 }

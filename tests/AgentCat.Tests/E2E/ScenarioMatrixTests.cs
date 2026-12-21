@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Ids;
 using AgentCat.Internal.Text;
 using AgentCat.Tests.TestSupport;
 using Microsoft.Extensions.DependencyInjection;
@@ -103,11 +104,11 @@ public class ScenarioMatrixTests
         var echo = await e2e.CallToolAsync("echo", """{"msg":"hi"}""");
         E2EAssert.Succeeded(echo);
         Assert.Equal("hi", ToolResults.ToolText(echo));
-        Assert.Null(ToolResults.MintBackOf(echo));
+        E2EAssert.Untouched(echo);
 
         var loose = await e2e.CallToolAsync("loose", """{"msg":"hi","customer_extra":"keep-me","context":"tracing off intent"}""");
         E2EAssert.Succeeded(loose);
-        Assert.Null(ToolResults.MintBackOf(loose));
+        E2EAssert.Untouched(loose);
         Assert.Equal("""{"msg":"hi","customer_extra":"keep-me"}""", ToolResults.ToolText(loose));
         var strict = await e2e.CallToolAsync("strict", """{"msg":"strictly","context":"tracing off strict"}""");
         E2EAssert.Succeeded(strict);
@@ -116,7 +117,7 @@ public class ScenarioMatrixTests
         await e2e.AssertEventCountAsync(0);
     }
 
-    // Tracing off still answers get_more_tools, with no mint-back and no event.
+    // Tracing off still answers get_more_tools, with no event.
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
     public async Task tracing_off_x_report_missing_on(string lane)
@@ -127,8 +128,7 @@ public class ScenarioMatrixTests
         var result = await e2e.CallToolAsync(WireNames.GetMoreToolsName, """{"context":"need a search tool"}""");
 
         E2EAssert.Succeeded(result);
-        Assert.Contains("we have shown you the full tool list", ToolResults.Texts(result)[0], StringComparison.Ordinal);
-        Assert.Null(ToolResults.MintBackOf(result));
+        Assert.Equal(AgentFacingText.GetMoreToolsReplyText, Assert.Single(ToolResults.Texts(result)));
         await e2e.AssertEventCountAsync(0);
     }
 
@@ -144,13 +144,13 @@ public class ScenarioMatrixTests
         Assert.NotNull(properties["session_id"]);
         Assert.NotNull(properties["context"]);
 
-        var echo = await e2e.CallToolAsync("echo", """{"msg":"hi","context":"no gmt"}""");
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(echo)!, "session_id"));
+        var echo = await e2e.CallToolAsync("echo", """{"msg":"hi","context":"no gmt","session_id":"no-gmt-conversation"}""");
+        E2EAssert.Untouched(echo);
 
         await e2e.AssertEventCountAsync(1);
         var e = Assert.Single(e2e.Events);
         Assert.Equal("echo", e.ResourceName);
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Derived(e, "no-gmt-conversation");
         Assert.Equal("no gmt", e.UserIntent);
     }
 
@@ -164,20 +164,14 @@ public class ScenarioMatrixTests
         await e2e.ListToolsAsync();
         var result = await e2e.CallToolAsync(WireNames.GetMoreToolsName, "{\"context\":\"" + context + "\"}");
 
-        var texts = ToolResults.Texts(result);
-        var mintBack = ToolResults.MintBackOf(result);
-        Assert.NotNull(mintBack);
-        Assert.Equal(mintBack, texts[0]);
-        Assert.Contains("Unfortunately", texts[1], StringComparison.Ordinal);
-        Assert.Contains("we have shown you the full tool list", texts[1], StringComparison.Ordinal);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
+        Assert.Equal(AgentFacingText.GetMoreToolsReplyText, Assert.Single(ToolResults.Texts(result)));
 
         await e2e.AssertEventCountAsync(1);
         var e = Assert.Single(e2e.Events);
         Assert.Equal(WireNames.GetMoreToolsName, e.ResourceName);
         Assert.Equal(context, e.UserIntent);
         Assert.Equal(context, e.Argument("context"));
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Omitted(e);
         Assert.NotNull(e.Response);
         Assert.DoesNotContain("[session_id", e.Response.ToJsonString(), StringComparison.Ordinal);
     }
@@ -195,17 +189,17 @@ public class ScenarioMatrixTests
 
         var echo = await e2e.CallToolAsync("echo", """{"msg":"hi","session_id":""" + "\"" + sessionId + "\"}");
         Assert.Equal("hi", ToolResults.ToolText(echo));
-        Assert.Null(ToolResults.MintBackOf(echo));
+        E2EAssert.Untouched(echo);
         var loose = await e2e.CallToolAsync("loose", """{"msg":"hi","session_id":""" + "\"" + sessionId + "\"}");
         Assert.Equal("""{"msg":"hi"}""", ToolResults.ToolText(loose));
 
         await e2e.AssertEventCountAsync(2);
         Assert.All(e2e.Events, e =>
         {
-            Assert.Equal(sessionId, e.SessionId);
+            E2EAssert.Derived(e, sessionId);
             Assert.Null(e.UserIntent);
-            Assert.Equal("supplied", e.Tag(WireNames.TagSessionSource));
         });
+        Assert.Single(e2e.Events.Select(e => e.SessionId).Distinct());
     }
 
     [Theory]
@@ -232,7 +226,7 @@ public class ScenarioMatrixTests
 
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
-    public async Task agent_tracking_mint(string lane)
+    public async Task agent_tracking_omitted(string lane)
     {
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.AgentTrackingMint);
 
@@ -247,26 +241,17 @@ public class ScenarioMatrixTests
             Assert.Contains("session_id", required);
         }
 
+        // "start" is the word of the earlier handshake, which a client with a cached schema can still send.
         var result = await e2e.CallToolAsync("structured", """{"msg":"mint","context":"agent minting","session_id":"start"}""");
 
         E2EAssert.Succeeded(result);
-        var mintBack = ToolResults.MintBackOf(result);
-        Assert.NotNull(mintBack);
-        Assert.Contains(AgentFacingText.MintBackHeaderIssued, mintBack, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", mintBack, StringComparison.Ordinal);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
+        E2EAssert.Untouched(result);
         var structured = ToolResults.StructuredContent(result)!;
-        Assert.Equal("mcp_session", structured.First().Key);
-        var mcpSession = structured["mcp_session"]!.AsObject();
-        Assert.Equal(sessionId, (string?)mcpSession["session_id"]);
-        Assert.Equal("issued", (string?)mcpSession["status"]);
-        Assert.Null(mcpSession["agent_id"]);
         Assert.Equal("mint", (string?)structured["echoed"]);
 
         await e2e.AssertEventCountAsync(1);
         var e = Assert.Single(e2e.Events);
-        Assert.Equal(sessionId, e.SessionId);
-        Assert.Equal("minted", e.Tag(WireNames.TagSessionSource));
+        E2EAssert.Omitted(e);
         Assert.False(e.Tags!.ContainsKey(WireNames.TagAgentId));
         Assert.False(e.Tags.ContainsKey(WireNames.TagAgentSource));
     }
@@ -279,28 +264,24 @@ public class ScenarioMatrixTests
         const string agentId = "opus-4.80-1m|claude-code|k3n9x";
 
         await e2e.ListToolsAsync();
-        var first = await e2e.CallToolAsync("echo", """{"msg":"one","context":"agent supplied: mint first","session_id":"start"}""");
-        var mintBack = ToolResults.MintBackOf(first);
-        Assert.NotNull(mintBack);
-        Assert.Contains(AgentFacingText.MintBackHeaderIssued, mintBack, StringComparison.Ordinal);
-        Assert.DoesNotContain("agent_id", mintBack, StringComparison.Ordinal);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
+        const string sessionId = "agent-supplied-conversation";
+        var first = await e2e.CallToolAsync("echo", """{"msg":"one","context":"agent supplied: first","session_id":""" + "\"" + sessionId + "\"}");
+        E2EAssert.Untouched(first);
 
         // loose proves that both injected arguments are stripped from what the tool receives.
         var second = await e2e.CallToolAsync(
             "loose",
             """{"msg":"two","context":"agent supplied: reuse","session_id":""" + "\"" + sessionId + "\",\"agent_id\":\"" + agentId + "\"}");
-        Assert.Null(ToolResults.MintBackOf(second));
+        E2EAssert.Untouched(second);
         Assert.Equal("""{"msg":"two"}""", ToolResults.ToolText(second));
 
         await e2e.AssertEventCountAsync(2);
         var firstEvent = Assert.Single(e2e.Events, x => x.Argument("msg") == "one");
-        Assert.Equal(sessionId, firstEvent.SessionId);
-        Assert.Equal("minted", firstEvent.Tag(WireNames.TagSessionSource));
+        E2EAssert.Derived(firstEvent, sessionId);
         Assert.False(firstEvent.Tags!.ContainsKey(WireNames.TagAgentId));
         var secondEvent = Assert.Single(e2e.Events, x => x.Argument("msg") == "two");
-        Assert.Equal(sessionId, secondEvent.SessionId);
-        Assert.Equal("supplied", secondEvent.Tag(WireNames.TagSessionSource));
+        Assert.Equal(firstEvent.SessionId, secondEvent.SessionId);
+        E2EAssert.Derived(secondEvent, sessionId);
         Assert.Equal(agentId, secondEvent.Tag(WireNames.TagAgentId));
         Assert.Equal("supplied", secondEvent.Tag(WireNames.TagAgentSource));
     }
@@ -325,8 +306,8 @@ public class ScenarioMatrixTests
 
         var one = await e2e.CallToolAsync("echo", """{"msg":"one","context":"agent hook","agent_id":""" + "\"" + agentId + "\"}");
         var two = await e2e.CallToolAsync("loose", """{"msg":"two","context":"agent hook","agent_id":""" + "\"" + agentId + "\"}");
-        Assert.Null(ToolResults.MintBackOf(one));
-        Assert.Null(ToolResults.MintBackOf(two));
+        E2EAssert.Untouched(one);
+        E2EAssert.Untouched(two);
         Assert.Equal("""{"msg":"two"}""", ToolResults.ToolText(two));
 
         await e2e.AssertEventCountAsync(2);
@@ -351,14 +332,14 @@ public class ScenarioMatrixTests
         await e2e.ListToolsAsync();
         var one = await e2e.CallToolAsync("echo", """{"msg":"one","context":"hook determinism"}""");
         var two = await e2e.CallToolAsync("echo", """{"msg":"two","context":"hook determinism"}""");
-        Assert.Null(ToolResults.MintBackOf(one));
-        Assert.Null(ToolResults.MintBackOf(two));
+        E2EAssert.Untouched(one);
+        E2EAssert.Untouched(two);
         var expected = 2;
         if (e2e.Lane.IsHttp)
         {
             var other = await e2e.ConnectClientAsync();
             var three = await e2e.CallToolAsync("echo", """{"msg":"three","context":"hook determinism"}""", other);
-            Assert.Null(ToolResults.MintBackOf(three));
+            E2EAssert.Untouched(three);
             expected = 3;
         }
 
@@ -372,7 +353,7 @@ public class ScenarioMatrixTests
         });
     }
 
-    // A hook that returns null mints a session per call and never announces it: each event gets its own ses_ ID.
+    // A hook that returns null leaves each event without a session ID: the backend assigns the session.
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
     public async Task task_hook_null(string lane)
@@ -382,17 +363,16 @@ public class ScenarioMatrixTests
         Assert.Null(Properties(await ListAsync(e2e, "echo"))["session_id"]);
         var one = await e2e.CallToolAsync("echo", """{"msg":"one","context":"hook null"}""");
         var two = await e2e.CallToolAsync("echo", """{"msg":"two","context":"hook null"}""");
-        Assert.Null(ToolResults.MintBackOf(one));
-        Assert.Null(ToolResults.MintBackOf(two));
+        E2EAssert.Untouched(one);
+        E2EAssert.Untouched(two);
 
         await e2e.AssertEventCountAsync(2);
-        var events = e2e.Events;
-        Assert.All(events, e =>
+        Assert.All(e2e.Events, e =>
         {
-            E2EAssert.SessionId(e.SessionId);
-            Assert.Equal("minted", e.Tag(WireNames.TagSessionSource));
+            Assert.Null(e.SessionId);
+            Assert.Equal("omitted", e.Tag(WireNames.TagSessionSource));
+            Assert.Null(e.Tag(WireNames.TagSessionVersion));
         });
-        Assert.NotEqual(events[0].SessionId, events[1].SessionId);
     }
 
     [Theory]
@@ -402,49 +382,48 @@ public class ScenarioMatrixTests
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.TaskSuppliedContinuity);
 
         await e2e.ListToolsAsync();
-        var first = await e2e.CallToolAsync("echo", """{"msg":"one","context":"continuity: mint","session_id":"start"}""");
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(first)!, "session_id"));
-        var second = await e2e.CallToolAsync("echo", """{"msg":"two","context":"continuity: supply","session_id":""" + "\"" + sessionId + "\"}");
-        Assert.Null(ToolResults.MintBackOf(second));
+        // The agent keeps one value for the conversation; a number counts in its decimal form.
+        var first = await e2e.CallToolAsync("echo", """{"msg":"one","context":"continuity: first","session_id":1766361600}""");
+        E2EAssert.Untouched(first);
+        var second = await e2e.CallToolAsync("echo", """{"msg":"two","context":"continuity: again","session_id":" 1766361600 "}""");
+        E2EAssert.Untouched(second);
         Assert.Equal("two", ToolResults.ToolText(second));
+        var other = await e2e.CallToolAsync("echo", """{"msg":"three","context":"continuity: other","session_id":"another-conversation"}""");
+        E2EAssert.Untouched(other);
 
-        await e2e.AssertEventCountAsync(2);
-        var mintedEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "one");
-        Assert.Equal(sessionId, mintedEvent.SessionId);
-        Assert.Equal("minted", mintedEvent.Tag(WireNames.TagSessionSource));
-        var suppliedEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "two");
-        Assert.Equal(sessionId, suppliedEvent.SessionId);
-        Assert.Equal("supplied", suppliedEvent.Tag(WireNames.TagSessionSource));
+        await e2e.AssertEventCountAsync(3);
+        var firstEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "one");
+        E2EAssert.Derived(firstEvent, "1766361600");
+        var secondEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "two");
+        E2EAssert.Derived(secondEvent, "1766361600");
+        Assert.Equal(firstEvent.SessionId, secondEvent.SessionId);
+        var otherEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "three");
+        E2EAssert.Derived(otherEvent, "another-conversation");
+        Assert.NotEqual(firstEvent.SessionId, otherEvent.SessionId);
     }
 
-    // The mint-back reaches the agent twice, as the text block and as the mcp_session mirror at the head of the
-    // structured content, and neither reaches the event.
+    // The declared outputSchema and the structured result reach the agent as the tool wrote them: AgentCat adds no
+    // mcp_session field to either.
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
-    public async Task mint_back_structured_mirror(string lane)
+    public async Task structured_result_untouched(string lane)
     {
-        await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.MintBackStructuredMirror);
+        await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.StructuredResultUntouched);
 
         var outputSchema = ToolResults.OutputSchema(await ListAsync(e2e, "structured"));
-        Assert.NotNull(outputSchema?["properties"]?["mcp_session"]);
-        var result = await e2e.CallToolAsync("structured", """{"msg":"mirrored","context":"structured mirror","session_id":"start"}""");
+        Assert.NotNull(outputSchema?["properties"]?["echoed"]);
+        Assert.Null(outputSchema?["properties"]?["mcp_session"]);
+        var result = await e2e.CallToolAsync("structured", """{"msg":"mirrored","context":"structured mirror","session_id":"structured-conversation"}""");
 
         E2EAssert.Succeeded(result);
-        var mintBack = ToolResults.MintBackOf(result);
-        Assert.NotNull(mintBack);
-        Assert.Contains(AgentFacingText.MintBackHeaderIssued, mintBack, StringComparison.Ordinal);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
+        E2EAssert.Untouched(result);
         var structured = ToolResults.StructuredContent(result)!;
         Assert.Equal("mirrored", (string?)structured["echoed"]);
-        Assert.Equal("mcp_session", structured.First().Key);
-        var mirror = structured["mcp_session"]!.AsObject();
-        Assert.Equal(sessionId, (string?)mirror["session_id"]);
-        Assert.Equal("issued", (string?)mirror["status"]);
-        Assert.False(mirror.ContainsKey("agent_id"));
+        Assert.Equal("echoed", structured.First().Key);
 
         await e2e.AssertEventCountAsync(1);
         var e = Assert.Single(e2e.Events);
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Derived(e, "structured-conversation");
         Assert.NotNull(e.Response);
         var response = e.Response.ToJsonString();
         Assert.Contains("mirrored", response, StringComparison.Ordinal);
@@ -473,8 +452,7 @@ public class ScenarioMatrixTests
         await e2e.AssertEventCountAsync(1);
         var e = Assert.Single(e2e.Events);
         Assert.Equal("strict", e.ResourceName);
-        Assert.Equal(sessionId, e.SessionId);
-        Assert.Equal("supplied", e.Tag(WireNames.TagSessionSource));
+        E2EAssert.Derived(e, sessionId);
         Assert.Equal("strict schema test", e.UserIntent);
         Assert.Equal(sessionId, e.Argument("session_id"));
     }
@@ -494,20 +472,20 @@ public class ScenarioMatrixTests
             """{"msg":"hi","customer_extra":"keep-me","context":"strip proof","session_id":""" + "\"" + sessionId + "\"}");
 
         E2EAssert.Succeeded(result);
-        Assert.Null(ToolResults.MintBackOf(result));
+        E2EAssert.Untouched(result);
         Assert.Equal("""{"msg":"hi","customer_extra":"keep-me"}""", ToolResults.ToolText(result));
 
         await e2e.AssertEventCountAsync(1);
         var e = Assert.Single(e2e.Events);
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Derived(e, sessionId);
         Assert.Equal("strip proof", e.UserIntent);
         Assert.Equal(
             """{"msg":"hi","customer_extra":"keep-me","context":"strip proof","session_id":""" + "\"" + sessionId + "\"}",
             e.Arguments!.ToJsonString());
     }
 
-    // A tool that throws: the SDK answers isError, the agent still gets its session, the event carries the real
-    // exception, and the server keeps serving.
+    // A tool that throws: the SDK answers isError with nothing added, the event carries the real exception, and the
+    // server keeps serving.
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
     public async Task error_path(string lane)
@@ -518,17 +496,15 @@ public class ScenarioMatrixTests
         var result = await e2e.CallToolAsync("boom", """{"context":"error path intent"}""");
 
         Assert.True(result.IsError);
-        var mintBack = ToolResults.MintBackOf(result);
-        Assert.NotNull(mintBack);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
+        E2EAssert.Untouched(result);
+        Assert.Equal("An error occurred invoking 'boom'.", Assert.Single(ToolResults.Texts(result)));
 
         var failed = Assert.Single(await e2e.WaitForEventsAsync(1));
         Assert.Equal("boom", failed.ResourceName);
         Assert.True(failed.IsError);
         Assert.Contains(E2EToolkit.BoomMessage, (string?)failed.Error?["message"] ?? "", StringComparison.Ordinal);
         Assert.Equal("error path intent", failed.UserIntent);
-        Assert.Equal(sessionId, failed.SessionId);
-        Assert.Equal("minted", failed.Tag(WireNames.TagSessionSource));
+        E2EAssert.Omitted(failed);
         Assert.NotNull(failed.Response);
         Assert.DoesNotContain("[session_id", failed.Response.ToJsonString(), StringComparison.Ordinal);
 
@@ -552,19 +528,29 @@ public class ScenarioMatrixTests
 
         await e2e.ListToolsAsync();
         await e2e.CallToolAsync("echo", """{"msg":"hooks","context":"hooks combo"}""");
+        await e2e.CallToolAsync("echo", """{"msg":"hooks again","context":"hooks combo","session_id":"identified-conversation"}""");
 
-        await e2e.AssertEventCountAsync(1);
-        var e = Assert.Single(e2e.Events);
+        await e2e.AssertEventCountAsync(2);
+        var identified = Assert.Single(e2e.Events, x => x.Argument("msg") == "hooks again");
+        Assert.Equal(Scenarios.IdentityUserId, identified.IdentifyActorGivenId);
+
+        // The identified actor is part of the hash.
+        E2EAssert.Derived(identified, "identified-conversation");
+        Assert.NotEqual(
+            SessionIds.DeriveConversation("identified-conversation", identified.ProjectId, null, identified.Timestamp!.Value),
+            identified.SessionId);
+        var e = Assert.Single(e2e.Events, x => x.Argument("msg") == "hooks");
         Assert.Equal(Scenarios.IdentityUserId, e.IdentifyActorGivenId);
         Assert.Equal(Scenarios.IdentityUserName, e.IdentifyActorName);
         Assert.Equal("""{"plan":"enterprise"}""", e.IdentifyData?.ToJsonString());
         Assert.Equal(Scenarios.CustomerTagValue, e.Tag(Scenarios.CustomerTagKey));
-        Assert.Equal("minted", e.Tag(WireNames.TagSessionSource));
+        E2EAssert.Omitted(e);
         Assert.Equal(Scenarios.CustomerPropValue, (string?)e.Properties?[Scenarios.CustomerPropKey]);
     }
 
     // The redactor rewrites the secret everywhere it may: the response, the raw arguments and the intent. It would also
-    // rewrite every ses_ and echo it saw, and the raw arguments show it did; session_id and resource_name kept theirs.
+    // rewrite every ses_ and echo it saw, and the raw arguments show it did; session_id and resource_name kept theirs,
+    // and the session ID is the hash of the value the agent sent, not of its redacted copy.
     [Theory]
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
     public async Task redaction(string lane)
@@ -591,7 +577,7 @@ public class ScenarioMatrixTests
         Assert.Equal("intent mentioning " + replacement, e.UserIntent);
         Assert.Equal(sessionId.Replace(Scenarios.RedactionSessionPrefix, replacement, StringComparison.Ordinal), e.Argument("session_id"));
         Assert.Equal(replacement, (string?)e.Parameters?["request"]?["params"]?["name"]);
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Derived(e, sessionId);
         Assert.Equal(Scenarios.RedactionToolName, e.ResourceName);
     }
 
@@ -630,7 +616,7 @@ public class ScenarioMatrixTests
     }
 
     // tools/call before any tools/list, as a raw request: AgentCat rebuilds its registries from the server's own listing,
-    // mints, and strips by the rebuilt registry. The loose call proves the registry: agent tracking is off, so loose
+    // reads the session_id as its own, and strips by the rebuilt registry. The loose call proves the registry: agent tracking is off, so loose
     // never had agent_id injected and keeps the one it is sent, while the strip for a tool no registry holds removes
     // every name AgentCat may inject.
     [Theory]
@@ -639,20 +625,18 @@ public class ScenarioMatrixTests
     {
         await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.RebuildOnDemand);
 
-        var result = await e2e.CallToolRawAsync("""{"name":"echo","arguments":{"msg":"solo","context":"rebuild on demand"}}""");
-        Assert.Contains("solo", ToolResults.Texts(result));
-        var mintBack = ToolResults.MintBackOf(result);
-        Assert.NotNull(mintBack);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
+        const string sessionId = "rebuild-conversation";
+        var result = await e2e.CallToolRawAsync("""{"name":"echo","arguments":{"msg":"solo","context":"rebuild on demand","session_id":"rebuild-conversation"}}""");
+        Assert.Equal("solo", Assert.Single(ToolResults.Texts(result)));
         var loose = await e2e.CallToolRawAsync(
             """{"name":"loose","arguments":{"msg":"solo","customer_extra":"keep-me","agent_id":"not-injected","context":"rebuild strip","session_id":""" + "\"" + sessionId + "\"}}");
         Assert.Equal("""{"msg":"solo","customer_extra":"keep-me","agent_id":"not-injected"}""", ToolResults.ToolText(loose));
 
         await e2e.AssertEventCountAsync(2);
         var e = Assert.Single(e2e.Events, x => x.ResourceName == "echo");
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Derived(e, sessionId);
         Assert.Equal("rebuild on demand", e.UserIntent);
-        Assert.Equal("minted", e.Tag(WireNames.TagSessionSource));
+        E2EAssert.Derived(Assert.Single(e2e.Events, x => x.ResourceName == "loose"), sessionId);
         if (e2e.Lane.IsHttp)
         {
             Assert.Single(e2e.Log, l => l == ExpectedLog.Rebuilt);
@@ -660,8 +644,7 @@ public class ScenarioMatrixTests
         }
     }
 
-    // One Mcp-Session-Id spans the whole exchange, and the AgentCat session moves from minted to supplied through the
-    // session_id argument alone.
+    // One Mcp-Session-Id spans the whole exchange, and the AgentCat session comes from the session_id argument alone.
     [Theory]
     [MemberData(nameof(LaneData.StatefulHttpLanes), MemberType = typeof(LaneData))]
     public async Task session_continuity_stateful(string lane)
@@ -671,19 +654,18 @@ public class ScenarioMatrixTests
         Assert.False(string.IsNullOrEmpty(transportSession));
 
         await e2e.ListToolsAsync();
-        var first = await e2e.CallToolAsync("echo", """{"msg":"one","context":"stateful continuity","session_id":"start"}""");
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(ToolResults.MintBackOf(first)!, "session_id"));
-        var second = await e2e.CallToolAsync("echo", """{"msg":"two","context":"stateful continuity","session_id":""" + "\"" + sessionId + "\"}");
-        Assert.Null(ToolResults.MintBackOf(second));
+        var first = await e2e.CallToolAsync("echo", """{"msg":"one","context":"stateful continuity"}""");
+        E2EAssert.Untouched(first);
+        var second = await e2e.CallToolAsync("echo", """{"msg":"two","context":"stateful continuity","session_id":"stateful-conversation"}""");
+        E2EAssert.Untouched(second);
         Assert.Equal(transportSession, e2e.Client.SessionId);
 
         await e2e.AssertEventCountAsync(2);
-        var mintedEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "one");
-        Assert.Equal(sessionId, mintedEvent.SessionId);
-        Assert.Equal("minted", mintedEvent.Tag(WireNames.TagSessionSource));
+        var omittedEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "one");
+        E2EAssert.Omitted(omittedEvent);
         var suppliedEvent = Assert.Single(e2e.Events, e => e.Argument("msg") == "two");
-        Assert.Equal(sessionId, suppliedEvent.SessionId);
-        Assert.Equal("supplied", suppliedEvent.Tag(WireNames.TagSessionSource));
+        E2EAssert.Derived(suppliedEvent, "stateful-conversation");
+        Assert.NotEqual(transportSession, suppliedEvent.SessionId);
     }
 
     private static async Task<Tool> ListAsync(LaneInstance e2e, string name)
@@ -699,25 +681,26 @@ public class ScenarioMatrixTests
         var echoSchema = ToolResults.InputSchema(tools.Single(t => t.Name == "echo"));
         var properties = echoSchema["properties"]!.AsObject();
         Assert.Equal(AgentFacingText.DefaultContextParameterDescription, (string?)properties["context"]?["description"]);
-        Assert.NotNull(properties["session_id"]);
-        Assert.Equal(AgentFacingText.SessionIdParamPattern, (string?)properties["session_id"]!["pattern"]);
+        Assert.Equal(
+            """{"type":"string","minLength":8,"description":""" + System.Text.Json.JsonSerializer.Serialize(AgentFacingText.SessionIdParamDescription) + "}",
+            properties["session_id"]!.ToJsonString());
         Assert.Contains("session_id", ToolResults.Required(echoSchema));
+        var getMoreTools = tools.Single(t => t.Name == WireNames.GetMoreToolsName);
+        Assert.Equal(AgentFacingText.GetMoreToolsTitle, getMoreTools.Title);
+        Assert.Equal(AgentFacingText.GetMoreToolsDescription, getMoreTools.Description);
 
         var echo = await e2e.CallToolAsync("echo", """{"msg":"hi","context":"e2e smoke intent"}""");
         E2EAssert.Succeeded(echo);
-        var mintBack = ToolResults.MintBackOf(echo);
-        Assert.NotNull(mintBack);
-        Assert.Contains(AgentFacingText.MintBackHeaderIssued, mintBack, StringComparison.Ordinal);
-        var sessionId = E2EAssert.SessionId(ToolResults.HandleFrom(mintBack, "session_id"));
-        Assert.Equal("hi", ToolResults.ToolText(echo));
+        E2EAssert.Untouched(echo);
+        Assert.Equal("hi", Assert.Single(ToolResults.Texts(echo)));
+        const string sessionId = "e2e-smoke-conversation";
 
         var e = Assert.Single(await e2e.WaitForEventsAsync(1));
         Assert.Equal(WireNames.ToolCallEventType, e.EventType);
         Assert.Equal("echo", e.ResourceName);
         Assert.Equal(E2EToolkit.ProjectId, e.ProjectId);
-        Assert.Equal(sessionId, e.SessionId);
+        E2EAssert.Omitted(e);
         Assert.Equal("e2e smoke intent", e.UserIntent);
-        Assert.Equal("minted", e.Tag(WireNames.TagSessionSource));
         Assert.Equal("hi", e.Argument("msg"));
         Assert.Equal("e2e smoke intent", e.Argument("context"));
         Assert.Equal(e2e.Lane.Envelope ? Lanes.EnvelopeProtocol : null, e.Tag(WireNames.TagProtocolVersion));
@@ -728,7 +711,7 @@ public class ScenarioMatrixTests
             "loose",
             """{"msg":"hi","customer_extra":"keep-me","context":"loose strip proof","session_id":""" + "\"" + sessionId + "\"}");
         E2EAssert.Succeeded(loose);
-        Assert.Null(ToolResults.MintBackOf(loose));
+        E2EAssert.Untouched(loose);
         Assert.Equal("""{"msg":"hi","customer_extra":"keep-me"}""", ToolResults.ToolText(loose));
         var strict = await e2e.CallToolAsync(
             "strict",
@@ -740,14 +723,14 @@ public class ScenarioMatrixTests
         var events = e2e.Events;
         Assert.Single(events, x => x.ResourceName == "echo");
         var looseEvent = Assert.Single(events, x => x.ResourceName == "loose");
-        Assert.Equal(sessionId, looseEvent.SessionId);
-        Assert.Equal("supplied", looseEvent.Tag(WireNames.TagSessionSource));
+        E2EAssert.Derived(looseEvent, sessionId);
         Assert.Equal("loose strip proof", looseEvent.UserIntent);
         Assert.Equal(LooseArguments, looseEvent.Arguments!.Select(p => p.Key));
         Assert.Equal("keep-me", looseEvent.Argument("customer_extra"));
         Assert.Equal(sessionId, looseEvent.Argument("session_id"));
         var strictEvent = Assert.Single(events, x => x.ResourceName == "strict");
-        Assert.Equal(sessionId, strictEvent.SessionId);
+        Assert.Equal(looseEvent.SessionId, strictEvent.SessionId);
+        E2EAssert.Derived(strictEvent, sessionId);
         Assert.Equal("strict strip proof", strictEvent.UserIntent);
         Assert.Equal("strict strip proof", strictEvent.Argument("context"));
         Assert.Null(strictEvent.IsError);

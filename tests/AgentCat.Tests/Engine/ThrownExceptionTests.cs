@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Ids;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -70,9 +71,16 @@ public class ThrownExceptionTests
 
     private static string[] Texts(CallToolResult result) => result.Content.Select(c => Assert.IsType<TextContentBlock>(c).Text).ToArray();
 
-    private static bool IsSessionText(string text) => text.StartsWith("[session_id", StringComparison.Ordinal);
-
-    private static string HandleFrom(string text, string name) => new Regex(name + ": (\\S+)").Match(text).Groups[1].Value;
+    // The event of a call that sent this session_id: the hash of the value, the project, the identified actor and the
+    // UTC date of the event.
+    private static void AssertDerived(JsonObject e, string value)
+    {
+        var timestamp = DateTimeOffset.Parse((string)e["timestamp"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(
+            SessionIds.DeriveConversation(value, (string?)e["projectId"], (string?)e["identifyActorGivenId"], timestamp),
+            (string?)e["sessionId"]);
+        Assert.Equal("supplied", (string?)e["tags"]?["agentcat_session_id_source"]);
+    }
 
     private static JsonObject ErrorOf(JsonObject e) => Assert.IsType<JsonObject>(e["error"]);
 
@@ -350,10 +358,7 @@ public class ThrownExceptionTests
         var result = await h.CallToolAsync("complete_todo", """{"id":"invalid","context":"Testing error propagation"}""");
 
         Assert.True(result.IsError);
-        var texts = Texts(result);
-        Assert.Equal(2, texts.Length);
-        Assert.True(IsSessionText(texts[0]));
-        Assert.Equal(Converted("complete_todo"), texts[1]);
+        Assert.Equal(new[] { Converted("complete_todo") }, Texts(result));
     }
 
     [Theory]
@@ -444,7 +449,7 @@ public class ThrownExceptionTests
 
         Assert.True(result.IsError);
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("late_err"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("late_err"));
         Assert.Equal(true, (bool?)e["isError"]);
         Assert.Contains("late kaboom with stack", (string?)ErrorOf(e)["message"], StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty((string?)ErrorOf(e)["stack"]));
@@ -478,7 +483,7 @@ public class ThrownExceptionTests
         Assert.Equal("low-level handler exploded", Assert.IsType<InvalidOperationException>(rethrown).Message);
         Assert.True(result.IsError);
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("boom"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("boom"));
         Assert.Equal(true, (bool?)e["isError"]);
         Assert.Contains("low-level handler exploded", (string?)ErrorOf(e)["message"], StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty((string?)ErrorOf(e)["stack"]));
@@ -500,13 +505,13 @@ public class ThrownExceptionTests
         Assert.True(result.IsError);
         Assert.Equal(new[] { Converted("explode") }, Texts(result));
         var e = CallEvent(await h.FlushAsync());
-        Assert.Equal(Sid("fixed123"), (string?)e["sessionId"]);
+        AssertDerived(e, Sid("fixed123"));
         Assert.Equal(true, (bool?)e["isError"]);
         Assert.Contains("kaboom with stack", (string?)ErrorOf(e)["message"], StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty((string?)ErrorOf(e)["stack"]));
     }
 
-    // C#: thrown exceptions and the outgoing seam
+    // C#: thrown exceptions
 
     [Theory]
     [MemberData(nameof(Protocols))]
@@ -530,10 +535,7 @@ public class ThrownExceptionTests
         var result = await h.CallToolAsync("deploy", "{}");
 
         Assert.True(result.IsError);
-        var texts = Texts(result);
-        Assert.Equal(2, texts.Length);
-        Assert.True(IsSessionText(texts[0]));
-        Assert.Equal("Bicep failed: template.bicep missing", texts[1]);
+        Assert.Equal("Bicep failed: template.bicep missing", Assert.Single(Texts(result)));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(true, (bool?)e["isError"]);
         var error = ErrorOf(e);
@@ -545,7 +547,7 @@ public class ThrownExceptionTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Thrown_exception_result_carries_the_session_text(string? protocolVersion)
+    public async Task Thrown_exception_result_carries_only_the_converted_text(string? protocolVersion)
     {
         await using var h = new EngineHarness();
         h.AddTool(new Func<string>(Explode), "explode", "Throws");
@@ -553,21 +555,18 @@ public class ThrownExceptionTests
         await h.ListToolsAsync();
 
         var first = await h.CallToolAsync("explode", "{}");
-        var sessionId = HandleFrom(Texts(first)[0], "session_id");
-        var second = await h.CallToolAsync("explode", "{\"session_id\":" + Quote(sessionId) + "}");
+        var second = await h.CallToolAsync("explode", "{\"session_id\":\"thrown-conversation\"}");
 
         Assert.True(first.IsError);
-        var texts = Texts(first);
-        Assert.Equal(2, texts.Length);
-        Assert.StartsWith("[session_id issued", texts[0], StringComparison.Ordinal);
-        Assert.Equal(Converted("explode"), texts[1]);
+        Assert.Equal(new[] { Converted("explode") }, Texts(first));
         Assert.True(second.IsError);
         Assert.Equal(new[] { Converted("explode") }, Texts(second));
         var events = (await h.FlushAsync()).Where(e => (string?)e["eventType"] == ToolCall).ToArray();
         Assert.Equal(2, events.Length);
+        Assert.True(string.IsNullOrEmpty((string?)events[0]["sessionId"]));
+        AssertDerived(events[1], "thrown-conversation");
         foreach (var e in events)
         {
-            Assert.Equal(sessionId, (string?)e["sessionId"]);
             Assert.Equal(true, (bool?)e["isError"]);
             Assert.Equal(ConvertedResult(Converted("explode")), Json(e["response"]));
             Assert.Equal(Tokens(Converted("explode")), (int?)e["outputTokens"]);
@@ -578,7 +577,7 @@ public class ThrownExceptionTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Session_text_edit_keeps_the_2026_result_type_and_server_info(string? protocolVersion)
+    public async Task Thrown_error_result_keeps_the_2026_result_type_and_server_info(string? protocolVersion)
     {
         Assert.SkipWhen(McpHarness.McpMajor < 2, "resultType and _meta.serverInfo exist only on MCP 2.x.");
         var sent = new List<string>();
@@ -602,9 +601,7 @@ public class ThrownExceptionTests
 
         var wire = Assert.IsType<JsonObject>(JsonNode.Parse(Assert.Single(sent)));
         var content = Assert.IsType<JsonArray>(wire["content"]);
-        Assert.Equal(2, content.Count);
-        Assert.StartsWith("[session_id issued", (string?)content[0]?["text"], StringComparison.Ordinal);
-        Assert.Equal(Converted("explode"), (string?)content[1]?["text"]);
+        Assert.Equal(Converted("explode"), (string?)Assert.Single(content)?["text"]);
         Assert.Equal(true, (bool?)wire["isError"]);
         if (protocolVersion is null)
         {
@@ -626,7 +623,6 @@ public class ThrownExceptionTests
     {
         var started = Signal<string>();
         var finished = Signal<bool>();
-        var textWritten = new Dictionary<string, bool>();
         await using var h = new EngineHarness();
         h.AddTool(new Func<string>(() => throw new McpProtocolException("bad shape", McpErrorCode.InvalidParams)), "bad_shape", "Protocol error");
         h.AddTool(
@@ -648,15 +644,6 @@ public class ThrownExceptionTests
             try
             {
                 return await next(context, ct);
-            }
-            catch (Exception)
-            {
-                lock (textWritten)
-                {
-                    textWritten[name] = context.Items.ContainsKey(CallToolSeam.SessionTextItem);
-                }
-
-                throw;
             }
             finally
             {
@@ -683,8 +670,6 @@ public class ThrownExceptionTests
         }
 
         Assert.Contains("bad shape", protocolError.Message, StringComparison.Ordinal);
-        Assert.False(textWritten["bad_shape"]);
-        Assert.False(textWritten["wait_forever"]);
         var events = await h.FlushAsync();
         var bad = EventFor(events, "bad_shape");
         Assert.Equal(true, (bool?)bad["isError"]);
@@ -701,7 +686,7 @@ public class ThrownExceptionTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Operation_canceled_without_a_cancelled_call_is_converted_and_gets_the_session_text(string? protocolVersion)
+    public async Task Operation_canceled_without_a_cancelled_call_is_converted(string? protocolVersion)
     {
         await using var h = new EngineHarness();
         h.AddTool(new Func<string>(() => throw new OperationCanceledException("inner timeout")), "times_out", "Times out inside");
@@ -710,10 +695,7 @@ public class ThrownExceptionTests
         var result = await h.CallToolAsync("times_out", "{}");
 
         Assert.True(result.IsError);
-        var texts = Texts(result);
-        Assert.Equal(2, texts.Length);
-        Assert.True(IsSessionText(texts[0]));
-        Assert.Equal(Converted("times_out"), texts[1]);
+        Assert.Equal(new[] { Converted("times_out") }, Texts(result));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal("System.OperationCanceledException", (string?)ErrorOf(e)["type"]);
         Assert.Equal(ConvertedResult(Converted("times_out")), Json(e["response"]));
@@ -751,10 +733,7 @@ public class ThrownExceptionTests
         var result = await h.CallToolAsync("quota", "{}");
 
         var expected = "An error occurred invoking 'quota': quota exhausted";
-        var texts = Texts(result);
-        Assert.Equal(2, texts.Length);
-        Assert.True(IsSessionText(texts[0]));
-        Assert.Equal(expected, texts[1]);
+        Assert.Equal(new[] { expected }, Texts(result));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(ConvertedResult(expected), Json(e["response"]));
         Assert.Equal(Tokens(expected), (int?)e["outputTokens"]);
@@ -784,8 +763,7 @@ public class ThrownExceptionTests
         var result = await h.CallToolAsync("explode", "{}");
 
         var expected = "An error occurred invoking 'explode': wrapped: secret detail";
-        Assert.Equal(expected, Texts(result).Last());
-        Assert.True(IsSessionText(Texts(result)[0]));
+        Assert.Equal(new[] { expected }, Texts(result));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal(ConvertedResult(expected), Json(e["response"]));
         AssertFullError(ErrorOf(e), "System.InvalidOperationException", "secret detail");
@@ -854,7 +832,6 @@ public class ThrownExceptionTests
         Assert.Equal(new[] { Converted("explode") }, Texts(result));
         var seen = Assert.Single(keys);
         Assert.DoesNotContain(CallToolSeam.ExceptionItem, seen);
-        Assert.DoesNotContain(CallToolSeam.SessionTextItem, seen);
         Assert.Empty(await h.FlushAsync());
     }
 
@@ -1069,7 +1046,7 @@ public class ThrownExceptionTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Thrown_errors_on_1x_task_calls_still_get_the_session_text(string? protocolVersion)
+    public async Task Thrown_errors_on_1x_task_calls_are_converted(string? protocolVersion)
     {
         Assert.SkipWhen(McpHarness.McpMajor >= 2, "Core task-augmented tools/call exists only on MCP 1.x.");
         await using var h = new EngineHarness();
@@ -1083,86 +1060,10 @@ public class ThrownExceptionTests
         var result = await h.CallToolParamsAsync("""{"name":"echo","arguments":{"text":"x"},"task":{}}""");
 
         Assert.True(result.IsError);
-        var texts = Texts(result);
-        Assert.Equal(2, texts.Length);
-        Assert.StartsWith("[session_id issued", texts[0], StringComparison.Ordinal);
-        Assert.Equal(Converted("echo"), texts[1]);
+        Assert.Equal(new[] { Converted("echo") }, Texts(result));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal("task creation refused", (string?)ErrorOf(e)["message"]);
         Assert.Equal(ConvertedResult(Converted("echo")), Json(e["response"]));
-    }
-
-    [Theory]
-    [MemberData(nameof(Protocols))]
-    public async Task Outgoing_seam_changes_only_responses_that_carry_the_session_text(string? protocolVersion)
-    {
-        await using var h = new EngineHarness();
-        h.AddTool((string text) => text, "echo");
-        await h.StartAsync(protocolVersion);
-        var seam = new OutgoingSeam(h.Tracker!);
-        var passed = new List<JsonRpcMessage>();
-        var handler = seam.Wrap((context, _) =>
-        {
-            passed.Add(context.JsonRpcMessage);
-            return Task.CompletedTask;
-        });
-
-        async Task<JsonRpcMessage> SendAsync(string json, IDictionary<string, object?>? items, bool withContext = true)
-        {
-            var message = (JsonRpcMessage)JsonSerializer.Deserialize(json, McpJsonUtilities.DefaultOptions.GetTypeInfo(typeof(JsonRpcMessage)))!;
-            if (withContext)
-            {
-                message.Context = new JsonRpcMessageContext { Items = items };
-            }
-
-            await handler(new MessageContext(h.Server, message), CancellationToken.None);
-            Assert.Same(message, passed.Last());
-            return message;
-        }
-
-        string ResultOf(JsonRpcMessage message) => Json(Assert.IsType<JsonRpcResponse>(message).Result);
-
-        Dictionary<string, object?> WithText(object? value) => new() { [CallToolSeam.SessionTextItem] = value, ["user.key"] = 1 };
-
-        var decorated = await SendAsync("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"boom"}],"isError":true}}""", WithText("[session_id issued]"));
-        Assert.Equal("""{"content":[{"type":"text","text":"[session_id issued]"},{"type":"text","text":"boom"}],"isError":true}""", ResultOf(decorated));
-        Assert.Equal("user.key", Assert.Single(decorated.Context!.Items!.Keys));
-
-        var noContent = await SendAsync("""{"jsonrpc":"2.0","id":2,"result":{"task":{"taskId":"t1","status":"working"}}}""", WithText("[session_id issued]"));
-        Assert.Equal("""{"task":{"taskId":"t1","status":"working"}}""", ResultOf(noContent));
-        Assert.True(noContent.Context!.Items!.ContainsKey(CallToolSeam.SessionTextItem));
-
-        var stringContent = await SendAsync("""{"jsonrpc":"2.0","id":3,"result":{"content":"x"}}""", WithText("[session_id issued]"));
-        Assert.Equal("""{"content":"x"}""", ResultOf(stringContent));
-
-        var notText = await SendAsync("""{"jsonrpc":"2.0","id":4,"result":{"content":[]}}""", WithText(42));
-        Assert.Equal("""{"content":[]}""", ResultOf(notText));
-        Assert.True(notText.Context!.Items!.ContainsKey(CallToolSeam.SessionTextItem));
-
-        var plain = await SendAsync("""{"jsonrpc":"2.0","id":5,"result":{"content":[]}}""", null, withContext: false);
-        Assert.Equal("""{"content":[]}""", ResultOf(plain));
-        Assert.Null(plain.Context);
-
-        var noItems = await SendAsync("""{"jsonrpc":"2.0","id":6,"result":{"content":[]}}""", null);
-        Assert.Equal("""{"content":[]}""", ResultOf(noItems));
-        Assert.Null(noItems.Context!.Items);
-
-        var request = await SendAsync("""{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{"content":[]}}""", WithText("[session_id issued]"));
-        Assert.Equal("""{"content":[]}""", Json(Assert.IsType<JsonRpcRequest>(request).Params));
-        Assert.True(request.Context!.Items!.ContainsKey(CallToolSeam.SessionTextItem));
-
-        var throwing = await SendAsync("""{"jsonrpc":"2.0","id":8,"result":{"content":[]}}""", new ThrowingItems(throwOnCount: false));
-        Assert.Equal("""{"content":[]}""", ResultOf(throwing));
-
-        var throwingCount = await SendAsync("""{"jsonrpc":"2.0","id":9,"result":{"content":[]}}""", new ThrowingItems(throwOnCount: true));
-        Assert.Equal("""{"content":[]}""", ResultOf(throwingCount));
-
-        var error = await SendAsync("""{"jsonrpc":"2.0","id":10,"error":{"code":-32603,"message":"boom"}}""", WithText("[session_id issued]"));
-        var detail = Assert.IsType<JsonRpcError>(error).Error;
-        Assert.Equal(-32603, detail.Code);
-        Assert.Equal("boom", detail.Message);
-        Assert.True(error.Context!.Items!.ContainsKey(CallToolSeam.SessionTextItem));
-        Assert.Equal(10, passed.Count);
     }
 
     private enum Operation
@@ -1171,20 +1072,5 @@ public class ThrownExceptionTests
         Subtract,
         Multiply,
         Divide,
-    }
-
-    private sealed class ThrowingItems : Dictionary<string, object?>, IDictionary<string, object?>
-    {
-        private readonly bool _throwOnCount;
-
-        internal ThrowingItems(bool throwOnCount)
-        {
-            _throwOnCount = throwOnCount;
-            Add(CallToolSeam.SessionTextItem, "[session_id issued]");
-        }
-
-        int ICollection<KeyValuePair<string, object?>>.Count => _throwOnCount ? throw new InvalidOperationException("count boom") : Count;
-
-        bool IDictionary<string, object?>.TryGetValue(string key, out object? value) => throw new InvalidOperationException("items boom");
     }
 }

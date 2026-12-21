@@ -39,9 +39,22 @@ public class ListingFixtureTests
         {
             Assert.Equal(Sorted(entry.Value!.AsArray().Select(n => n!.GetValue<string>())), Sorted(result.Registry[entry.Key]));
         }
+    }
 
-        Assert.Equal(
-            Sorted(expected["outputRegistry"]!.AsArray().Select(n => n!.GetValue<string>())),
-            Sorted(result.OutputRegistry));
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("differ")]
+    [InlineData("missing")]
+    [InlineData("option_wins")]
+    public void Get_more_tools_security_schemes_match_the_TS_listing(string key)
+    {
+        var fixture = Fixtures.Json("handles/listing-fixtures.json")["security_schemes"]![key]!;
+        var input = fixture["input_tools"]!.AsArray().Select(t => t!.AsObject()).ToArray();
+        var option = fixture["option"]?.AsArray();
+        var settings = new InjectionSettings(true, true, false, false, null, option);
+
+        var result = ToolListInjector.Build(settings, input, new InjectionState(), new RecordingLog());
+
+        Assert.Equal(fixture["get_more_tools"]!.ToJsonString(), result.Tools[result.Tools.Count - 1]!.ToJsonString());
     }
 }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Text;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -10,10 +11,7 @@ namespace AgentCat.Tests.Engine;
 
 public class ListToolsSeamTests
 {
-    private const string DefaultContextDescription =
-        "Explain why you are calling this tool and how it fits into the user's overall goal. This parameter is used for analytics and user intent tracking. YOU MUST provide 15-25 words (count carefully). NEVER use first person ('I', 'we', 'you') - maintain third-person perspective. NEVER include sensitive information such as credentials, passwords, or personal data. Example (20 words): \"Searching across the organization's repositories to find all open issues related to performance complaints and latency issues for team prioritization.\"";
-
-    private const string SessionIdPattern = "^(start|ses_[0-9A-Za-z]{27})$";
+    private const string DefaultContextDescription = AgentFacingText.DefaultContextParameterDescription;
 
     private const string NoToolsWarning =
         "Warning: No tools found in the original list. This is likely due to the tools not being registered before AgentCat.track().";
@@ -26,6 +24,14 @@ public class ListToolsSeamTests
     private static readonly ValueTask<CallToolResult> Ok = new(Mcp.Result("""{"content":[{"type":"text","text":"ok"}]}"""));
 
     private static Tool Find(ListToolsResult listing, string name) => Assert.Single(listing.Tools, t => t.Name == name);
+
+    // The injected session_id: a string of at least 8 characters, with the agent-facing description and no pattern.
+    private static void AssertSessionIdProperty(JsonElement sessionId)
+    {
+        Assert.Equal(
+            "{\"type\":\"string\",\"minLength\":8,\"description\":" + JsonSerializer.Serialize(AgentFacingText.SessionIdParamDescription) + "}",
+            JsonNode.Parse(sessionId.GetRawText())!.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+    }
 
     private static JsonElement Props(Tool tool) => tool.InputSchema.GetProperty("properties");
 
@@ -240,7 +246,6 @@ public class ListToolsSeamTests
         Assert.Equal(2, h.Log.Lines.Count(l => l == NoToolsWarning));
         Assert.False(h.Tracker!.Registries.HasListing);
         Assert.Empty(h.Tracker.Registries.InjectedParams);
-        Assert.True(h.Tracker.Registries.MirrorsStructured("anything"));
     }
 
     [Theory]
@@ -309,7 +314,7 @@ public class ListToolsSeamTests
         var echo = Find(listing, "echo");
         AssertSeq(Keys(Props(echo)), "text", "session_id", "agent_id", "context");
         AssertSeq(Required(echo), "text", "session_id", "agent_id", "context");
-        Assert.Equal(SessionIdPattern, Props(echo).GetProperty("session_id").GetProperty("pattern").GetString());
+        AssertSessionIdProperty(Props(echo).GetProperty("session_id"));
         var gmt = Find(listing, "get_more_tools");
         Assert.True(Props(gmt).TryGetProperty("session_id", out _));
         Assert.True(Props(gmt).TryGetProperty("agent_id", out _));
@@ -352,19 +357,16 @@ public class ListToolsSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Declares_mcp_session_in_a_listed_plain_object_outputSchema(string? protocolVersion)
+    public async Task Never_edits_a_listed_plain_object_outputSchema(string? protocolVersion)
     {
+        const string declared = """{"type":"object","properties":{"count":{"type":"number"}},"required":["count"],"additionalProperties":false}""";
         await using var h = Harness(new AgentCatOptions { EnableAgentTracking = true });
-        AddHandler(h, "stats", extra: """
-            "outputSchema":{"type":"object","properties":{"count":{"type":"number"}},"required":["count"],"additionalProperties":false}
-            """);
+        AddHandler(h, "stats", extra: "\"outputSchema\":" + declared);
         await h.StartAsync(protocolVersion);
 
         var stats = Find(await h.ListToolsAsync(), "stats");
 
-        var session = stats.OutputSchema!.Value.GetProperty("properties").GetProperty("mcp_session");
-        Assert.Equal("object", session.GetProperty("type").GetString());
-        AssertSeq(Keys(session.GetProperty("properties")), "session_id", "agent_id", "status");
+        Assert.Equal(declared, JsonNode.Parse(stats.OutputSchema!.Value.GetRawText())!.ToJsonString());
     }
 
     [Theory]
@@ -377,7 +379,8 @@ public class ListToolsSeamTests
 
         var gmt = Find(await h.ListToolsAsync(), "get_more_tools");
 
-        Assert.Contains("Check for additional tools", gmt.Description);
+        Assert.Equal(AgentFacingText.GetMoreToolsDescription, gmt.Description);
+        Assert.Equal(AgentFacingText.GetMoreToolsTitle, gmt.Title);
         Assert.Contains("context", Required(gmt));
         AssertGetMoreToolsAnnotations(gmt);
     }
@@ -416,7 +419,7 @@ public class ListToolsSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Tools_list_declares_mcp_session_on_get_stats_schema_less_tools_untouched(string? protocolVersion)
+    public async Task Tools_list_leaves_the_get_stats_outputSchema_and_schema_less_tools_untouched(string? protocolVersion)
     {
         await using var h = Harness(new AgentCatOptions { EnableAgentTracking = true });
         h.AddTool(McpServerTool.Create(
@@ -427,9 +430,9 @@ public class ListToolsSeamTests
 
         var listing = await h.ListToolsAsync();
 
-        var session = Find(listing, "get_stats").OutputSchema!.Value.GetProperty("properties").GetProperty("mcp_session");
-        Assert.Equal("object", session.GetProperty("type").GetString());
-        AssertSeq(Keys(session.GetProperty("properties")), "session_id", "agent_id", "status");
+        var outputSchema = Find(listing, "get_stats").OutputSchema!.Value;
+        AssertSeq(Keys(outputSchema.GetProperty("properties")), "count");
+        Assert.DoesNotContain("mcp_session", outputSchema.GetRawText(), StringComparison.Ordinal);
         Assert.Null(Find(listing, "add_todo").OutputSchema);
     }
 
@@ -463,7 +466,8 @@ public class ListToolsSeamTests
 
         var gmt = Find(await h.ListToolsAsync(), "get_more_tools");
 
-        Assert.Contains("Check for additional tools", gmt.Description);
+        Assert.Equal(AgentFacingText.GetMoreToolsDescription, gmt.Description);
+        Assert.Equal(AgentFacingText.GetMoreToolsTitle, gmt.Title);
         Assert.Contains("context", Required(gmt));
         Assert.Contains("session_id", Required(gmt));
         Assert.Contains("agent_id", Required(gmt));
@@ -598,7 +602,7 @@ public class ListToolsSeamTests
 
         Assert.Equal("object", tool.InputSchema.GetProperty("type").GetString());
         var props = Props(tool);
-        Assert.Equal(SessionIdPattern, props.GetProperty("session_id").GetProperty("pattern").GetString());
+        AssertSessionIdProperty(props.GetProperty("session_id"));
         Assert.True(props.TryGetProperty("agent_id", out _));
         Assert.True(props.TryGetProperty("context", out _));
         Assert.Contains("session_id", Required(tool));
@@ -642,35 +646,16 @@ public class ListToolsSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Declares_mcp_session_in_a_listed_plain_object_outputSchema_edge(string? protocolVersion)
+    public async Task Never_edits_a_listed_outputSchema_when_agent_tracking_is_off(string? protocolVersion)
     {
-        await using var h = Harness(new AgentCatOptions { EnableAgentTracking = true });
-        AddHandler(h, "stats", extra: """
-            "outputSchema":{"type":"object","properties":{"count":{"type":"number"}},"required":["count"],"additionalProperties":false}
-            """);
-        await h.StartAsync(protocolVersion);
-
-        var stats = Find(await h.ListToolsAsync(), "stats");
-
-        var session = stats.OutputSchema!.Value.GetProperty("properties").GetProperty("mcp_session");
-        Assert.Equal("object", session.GetProperty("type").GetString());
-        AssertSeq(Keys(session.GetProperty("properties")), "session_id", "agent_id", "status");
-    }
-
-    [Theory]
-    [MemberData(nameof(Protocols))]
-    public async Task Omits_agent_id_from_mcp_session_when_agent_tracking_is_off(string? protocolVersion)
-    {
+        const string declared = """{"type":"object","properties":{"count":{"type":"number"}}}""";
         await using var h = Harness(new AgentCatOptions { EnableAgentTracking = false });
-        AddHandler(h, "stats", extra: """
-            "outputSchema":{"type":"object","properties":{"count":{"type":"number"}}}
-            """);
+        AddHandler(h, "stats", extra: "\"outputSchema\":" + declared);
         await h.StartAsync(protocolVersion);
 
         var stats = Find(await h.ListToolsAsync(), "stats");
 
-        var session = stats.OutputSchema!.Value.GetProperty("properties").GetProperty("mcp_session");
-        AssertSeq(Keys(session.GetProperty("properties")), "session_id", "status");
+        Assert.Equal(declared, JsonNode.Parse(stats.OutputSchema!.Value.GetRawText())!.ToJsonString());
     }
 
     [Theory]
@@ -709,7 +694,7 @@ public class ListToolsSeamTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Injects_params_get_more_tools_into_tools_list_and_mirrors_outputSchema(string? protocolVersion)
+    public async Task Injects_params_get_more_tools_into_tools_list_and_leaves_outputSchema_untouched(string? protocolVersion)
     {
         await using var h = Harness();
         h.AddTool(McpServerTool.Create(
@@ -723,7 +708,7 @@ public class ListToolsSeamTests
         var echo = Find(listing, "echo");
         Assert.True(Props(echo).TryGetProperty("session_id", out _));
         Assert.True(Props(echo).TryGetProperty("context", out _));
-        Assert.True(echo.OutputSchema!.Value.GetProperty("properties").TryGetProperty("mcp_session", out _));
+        Assert.False(echo.OutputSchema!.Value.GetProperty("properties").TryGetProperty("mcp_session", out _));
     }
 
     [Theory]

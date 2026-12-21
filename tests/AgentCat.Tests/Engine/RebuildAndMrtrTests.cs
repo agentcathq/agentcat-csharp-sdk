@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Ids;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -78,7 +79,24 @@ public class RebuildAndMrtrTests
 
     private static string[] Texts(CallToolResult result) => result.Content.Select(c => (c as TextContentBlock)?.Text ?? "").ToArray();
 
-    private static string HandleFrom(string text, string name) => new Regex(name + ": (\\S+)").Match(text).Groups[1].Value;
+    // The event of a call that sent this session_id: the hash of the value, the project, the identified actor and the
+    // UTC date of the event.
+    private static void AssertDerived(JsonObject e, string value)
+    {
+        var timestamp = DateTimeOffset.Parse((string)e["timestamp"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(
+            SessionIds.DeriveConversation(value, (string?)e["projectId"], (string?)e["identifyActorGivenId"], timestamp),
+            (string?)e["sessionId"]);
+        Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+        Assert.Equal(value, Tag(e, "agentcat_session_key"));
+    }
+
+    // The event of a call without a usable session_id: no session ID, so the backend assigns one.
+    private static void AssertOmitted(JsonObject e)
+    {
+        Assert.True(string.IsNullOrEmpty((string?)e["sessionId"]));
+        Assert.Equal("omitted", Tag(e, "agentcat_session_id_source"));
+    }
 
     private static JsonObject[] CallEvents(IReadOnlyList<JsonObject> events) => events.Where(e => (string?)e["eventType"] == ToolCall).ToArray();
 
@@ -297,8 +315,7 @@ public class RebuildAndMrtrTests
         var result = await h.CallToolAsync("confirm", """{"text":"go","context":"needs approval"}""");
 
         Assert.Equal(2, rounds.Count);
-        Assert.Equal("confirmed", Texts(result).Last());
-        Assert.Equal(1, SessionBlocks(result));
+        Assert.Equal("confirmed", Assert.Single(Texts(result)));
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(2, events.Length);
         var intermediate = Assert.Single(events, e => Tag(e, MrtrTag) == "input_required");
@@ -307,10 +324,9 @@ public class RebuildAndMrtrTests
         Assert.Null(intermediate["response"]);
         Assert.Null(intermediate["outputTokens"]);
         Assert.Equal("needs approval", (string?)intermediate["userIntent"]);
-        Assert.Matches("^ses_", (string?)intermediate["sessionId"]);
+        AssertOmitted(intermediate);
         var final = Assert.Single(events, e => Tag(e, MrtrTag) == "continuation");
-        Assert.Equal(HandleFrom(MintBackOf(result)!, "session_id"), (string?)final["sessionId"]);
-        Assert.NotEqual((string?)intermediate["sessionId"], (string?)final["sessionId"]);
+        AssertOmitted(final);
         if (protocolVersion is null)
         {
             var sent = Assert.Single(inputRequired);
@@ -344,7 +360,7 @@ public class RebuildAndMrtrTests
         Assert.Equal(MrtrTag, TagKeys(final)[0]);
         Assert.Equal("accept", (string?)RawParams(final)?["inputResponses"]?["answer"]?["action"]);
         Assert.Equal(Sid("mrtr"), (string?)RawArgs(final)?["session_id"]);
-        Assert.All(events, e => Assert.Equal(Sid("mrtr"), (string?)e["sessionId"]));
+        Assert.All(events, e => AssertDerived(e, Sid("mrtr")));
         Assert.Single(events, e => Tag(e, MrtrTag) == "input_required");
     }
 
@@ -425,11 +441,11 @@ public class RebuildAndMrtrTests
         Assert.Single(h.Log.Lines, l => l == RebuiltLine);
     }
 
-    // structured-mintback.test.ts
+    // Structured results with no listing
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task No_tools_list_ever_no_registry_mirror_applies_a_list_less_client_cannot_be_validating(string? protocolVersion)
+    public async Task No_tools_list_ever_structured_results_are_returned_untouched(string? protocolVersion)
     {
         await using var h = LowLevelStructured();
         await h.StartAsync(protocolVersion);
@@ -437,9 +453,11 @@ public class RebuildAndMrtrTests
         var stats = await h.CallToolAsync("stats");
         var poly = await h.CallToolAsync("poly");
 
-        Assert.Matches("^ses_", stats.StructuredContent!.Value.GetProperty("mcp_session").GetProperty("session_id").GetString());
+        Assert.False(stats.StructuredContent!.Value.TryGetProperty("mcp_session", out _));
+        Assert.Equal(42, stats.StructuredContent.Value.GetProperty("count").GetInt32());
         Assert.False(poly.StructuredContent!.Value.TryGetProperty("mcp_session", out _));
-        Assert.NotNull(MintBackOf(poly));
+        Assert.Null(MintBackOf(stats));
+        Assert.Null(MintBackOf(poly));
         Assert.Single(h.Log.Lines, l => l == RebuiltLine);
     }
 
@@ -508,14 +526,12 @@ public class RebuildAndMrtrTests
         var one = await first.CallToolAsync("echo", """{"msg":"solo"}""");
         var two = await second.CallToolAsync("echo", """{"msg":"solo again"}""");
 
-        Assert.Contains("solo", Texts(one)[1], StringComparison.Ordinal);
-        Assert.Contains("solo again", Texts(two)[1], StringComparison.Ordinal);
+        Assert.Equal("solo", Assert.Single(Texts(one)));
+        Assert.Equal("solo again", Assert.Single(Texts(two)));
         var events = CallEvents(await first.FlushAsync());
-        foreach (var (result, msg) in new[] { (one, "solo"), (two, "solo again") })
+        foreach (var msg in new[] { "solo", "solo again" })
         {
-            var e = Assert.Single(events, x => (string?)RawArgs(x)?["msg"] == msg);
-            Assert.Matches("^ses_", (string?)e["sessionId"]);
-            Assert.Equal(HandleFrom(MintBackOf(result)!, "session_id"), (string?)e["sessionId"]);
+            AssertOmitted(Assert.Single(events, x => (string?)RawArgs(x)?["msg"] == msg));
         }
 
         Assert.Single(first.Log.Lines, l => l == RebuiltLine);
@@ -533,7 +549,7 @@ public class RebuildAndMrtrTests
 
         await h.CallToolAsync("echo", "{\"text\":\"hi\",\"session_id\":" + Quote(Sid("abc")) + ",\"context\":\"why\"}");
 
-        Assert.Equal(Sid("abc"), (string?)CallEvent(await h.FlushAsync())["sessionId"]);
+        AssertDerived(CallEvent(await h.FlushAsync()), Sid("abc"));
         AssertSeq(Assert.Single(received).Keys, "text");
         Assert.Contains(RebuiltLine, h.Log.Lines);
     }
@@ -594,8 +610,7 @@ public class RebuildAndMrtrTests
         Assert.Equal("foreign", Tag(handlerEvent, "agentcat_session_id_source"));
         Assert.Equal("cust-1", (string?)RawArgs(handlerEvent)?["session_id"]);
         var collectionEvent = Assert.Single(events, e => (string?)e["resourceName"] == "ctool");
-        Assert.Equal(Sid("ctool"), (string?)collectionEvent["sessionId"]);
-        Assert.Equal("supplied", Tag(collectionEvent, "agentcat_session_id_source"));
+        AssertDerived(collectionEvent, Sid("ctool"));
         Assert.All(events, e => Assert.Equal(Agent, Tag(e, "agentcat_agent_id")));
         Assert.Single(h.Log.Lines, l => l == RebuiltLine);
 
@@ -646,7 +661,7 @@ public class RebuildAndMrtrTests
             Assert.Equal(2, events.Length);
             Assert.All(events, e =>
             {
-                Assert.Equal(Sid("hang"), (string?)e["sessionId"]);
+                AssertDerived(e, Sid("hang"));
                 Assert.Equal("why", (string?)e["userIntent"]);
             });
         }
@@ -798,7 +813,7 @@ public class RebuildAndMrtrTests
         await h.StartAsync(protocolVersion);
 
         static string ArgumentsFor(int i)
-            => "{\"n\":" + i + ",\"agent_id\":\"agt_" + i + "\",\"session_id\":" + Quote(i % 3 == 0 ? Sid("call" + i) : "start")
+            => "{\"n\":" + i + ",\"agent_id\":\"agt_" + i + "\",\"session_id\":" + Quote(i % 3 == 0 ? "conversation-" + i : "start")
                 + (i % 3 == 2 ? ",\"fail\":true" : "")
                 + "}";
 
@@ -806,24 +821,18 @@ public class RebuildAndMrtrTests
 
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(Calls, events.Length);
-        var minted = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < Calls; i++)
         {
             var result = results[i];
             var e = Assert.Single(events, x => (int?)RawArgs(x)?["n"] == i);
-            string session;
+            Assert.Equal(0, SessionBlocks(result));
             if (i % 3 == 0)
             {
-                session = Sid("call" + i);
-                Assert.Null(MintBackOf(result));
-                Assert.Equal("supplied", Tag(e, "agentcat_session_id_source"));
+                AssertDerived(e, "conversation-" + i);
             }
             else
             {
-                Assert.Equal(1, SessionBlocks(result));
-                session = HandleFrom(MintBackOf(result)!, "session_id");
-                Assert.True(minted.Add(session), "Minted session " + session + " was handed to more than one call.");
-                Assert.Equal("minted", Tag(e, "agentcat_session_id_source"));
+                AssertOmitted(e);
             }
 
             if (i % 3 == 2)
@@ -837,14 +846,14 @@ public class RebuildAndMrtrTests
             {
                 var structured = result.StructuredContent!.Value;
                 Assert.Equal(i, structured.GetProperty("n").GetInt32());
-                Assert.Equal(session, structured.GetProperty("mcp_session").GetProperty("session_id").GetString());
-                Assert.Equal("agt_" + i, structured.GetProperty("mcp_session").GetProperty("agent_id").GetString());
-                Assert.Equal("n=" + i, Texts(result).Last());
+                Assert.False(structured.TryGetProperty("mcp_session", out _));
+                Assert.Equal("n=" + i, Assert.Single(Texts(result)));
             }
 
-            Assert.Equal(session, (string?)e["sessionId"]);
             Assert.Equal("agt_" + i, Tag(e, "agentcat_agent_id"));
         }
+
+        Assert.Equal(Enumerable.Range(0, Calls).Count(i => i % 3 == 0), events.Select(e => (string?)e["sessionId"]).Where(s => !string.IsNullOrEmpty(s)).Distinct().Count());
 
         Assert.Empty(leaks);
         AssertSeq(Registry(h.Tracker!), "get_more_tools:agent_id,session_id", "work:agent_id,context,session_id");
@@ -876,7 +885,6 @@ public class RebuildAndMrtrTests
                 }
                 catch (Exception)
                 {
-                    context.Items[CallToolSeam.SessionTextItem] = "[session_id stale]";
                     context.Items[CallToolSeam.ExceptionItem] = new InvalidOperationException("stale");
                     throw;
                 }
@@ -902,7 +910,7 @@ public class RebuildAndMrtrTests
         if (protocolVersion == McpHarness.LegacyProtocol)
         {
             Assert.Same(rounds[0].Items, rounds[1].Items);
-            AssertSeq(outerSeen[1], CallToolSeam.ExceptionItem, CallToolSeam.SessionTextItem);
+            AssertSeq(outerSeen[1], CallToolSeam.ExceptionItem);
         }
         else
         {
@@ -912,8 +920,7 @@ public class RebuildAndMrtrTests
 
         Assert.All(rounds, r => Assert.Empty(r.KeysAtEntry));
         Assert.True(result.IsError);
-        Assert.Equal(1, SessionBlocks(result));
-        Assert.DoesNotContain(Texts(result), t => t.Contains("stale"));
+        Assert.Equal("denied", Assert.Single(Texts(result)));
         Assert.Empty(Assert.Single(finalKeys));
         var events = CallEvents(await h.FlushAsync());
         Assert.Equal(2, events.Length);
@@ -974,7 +981,7 @@ public class RebuildAndMrtrTests
         Assert.Null(third["isError"]);
         Assert.All(events, e =>
         {
-            Assert.Equal(Sid("three"), (string?)e["sessionId"]);
+            AssertDerived(e, Sid("three"));
             Assert.Equal(Agent, Tag(e, "agentcat_agent_id"));
             Assert.Equal("two approvals", (string?)e["userIntent"]);
             Assert.Equal(Sid("three"), (string?)RawArgs(e)?["session_id"]);
@@ -1012,7 +1019,7 @@ public class RebuildAndMrtrTests
         Assert.Contains("echo:context,session_id", registry);
         var events = CallEvents(await first.FlushAsync());
         Assert.Equal(2, events.Length);
-        Assert.All(events, e => Assert.Equal(Sid("notes"), (string?)e["sessionId"]));
+        Assert.All(events, e => AssertDerived(e, Sid("notes")));
     }
 
     [Theory]
@@ -1107,8 +1114,7 @@ public class RebuildAndMrtrTests
 
         var result = await h.CallToolAsync("echo", """{"text":"hi","context":"why"}""");
 
-        Assert.NotNull(MintBackOf(result));
-        Assert.Equal("echo: hi", Texts(result).Last());
+        Assert.Equal("echo: hi", Assert.Single(Texts(result)));
         Assert.DoesNotContain(h.Log.Lines, l => l.StartsWith(TracingFailedPrefix, StringComparison.Ordinal));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal("why", (string?)e["userIntent"]);
@@ -1143,8 +1149,7 @@ public class RebuildAndMrtrTests
 
         var result = await h.CallToolRawAsync("""{"name":"echo","arguments":{"text":"hi","context":"why","session_id":"start"},"task":{}}""");
 
-        Assert.NotNull(MintBackOf(result));
-        Assert.Equal("echo: hi", Texts(result).Last());
+        Assert.Equal("echo: hi", Assert.Single(Texts(result)));
         AssertSeq(seen!, "text");
         Assert.Same(before, after);
         AssertSeq(Keys(after), "text", "context", "session_id");
@@ -1191,15 +1196,14 @@ public class RebuildAndMrtrTests
         AssertSeq(Assert.Single(received).Keys, "text");
         Assert.Same(before, after);
         AssertSeq(Keys(after), "text", "context", "session_id");
-        Assert.NotNull(MintBackOf(result));
-        Assert.Equal("echo: hi", Texts(result).Last());
+        Assert.Equal("echo: hi", Assert.Single(Texts(result)));
         var e = CallEvent(await h.FlushAsync());
         Assert.Equal("""{"content":[{"type":"text","text":"echo: hi"}]}""", Json(e["response"]));
     }
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Decorated_structured_content_validates_against_the_injected_output_schema(string? protocolVersion)
+    public async Task Structured_content_validates_against_the_listed_output_schema_unchanged(string? protocolVersion)
     {
         await using var h = LowLevelStructured();
         h.AddTool(McpServerTool.Create(
@@ -1208,20 +1212,20 @@ public class RebuildAndMrtrTests
         await h.StartAsync(protocolVersion);
         var listing = await h.ListToolsAsync();
 
+        Assert.Equal(StrictStatsSchema, JsonNode.Parse(Assert.Single(listing.Tools, t => t.Name == "stats").OutputSchema!.Value.GetRawText())!.ToJsonString());
         foreach (var name in new[] { "stats", "get_stats" })
         {
             var listed = JsonNode.Parse(Assert.Single(listing.Tools, t => t.Name == name).OutputSchema!.Value.GetRawText())!;
-            Assert.NotNull(listed["properties"]?["mcp_session"]);
+            Assert.Null(listed["properties"]?["mcp_session"]);
 
             var result = await h.CallToolAsync(name, "{\"agent_id\":" + Quote(Agent) + "}");
 
             var structured = JsonNode.Parse(result.StructuredContent!.Value.GetRawText());
-            Assert.NotNull(structured?["mcp_session"]);
+            Assert.Null(structured?["mcp_session"]);
             Assert.Empty(SchemaViolations(listed, structured));
         }
 
-        var strict = await h.CallToolAsync("stats");
-        Assert.Contains("$.mcp_session: not allowed", SchemaViolations(JsonNode.Parse(StrictStatsSchema)!, JsonNode.Parse(strict.StructuredContent!.Value.GetRawText())));
+        Assert.Contains("$.mcp_session: not allowed", SchemaViolations(JsonNode.Parse(StrictStatsSchema)!, JsonNode.Parse("""{"count":1,"mcp_session":{}}""")));
     }
 
     // Shared bodies
@@ -1275,7 +1279,7 @@ public class RebuildAndMrtrTests
         foreach (var c in calls)
         {
             var e = Assert.Single(events, x => (string?)RawArgs(x)?["text"] == c.Text);
-            Assert.Equal(c.Session, (string?)e["sessionId"]);
+            AssertDerived(e, c.Session);
             Assert.Equal(c.Agent, Tag(e, "agentcat_agent_id"));
             Assert.Equal("actor-" + c.Text, (string?)e["identifyActorGivenId"]);
             if (sourceTag)

@@ -32,14 +32,12 @@ internal sealed class PendingHooks
     private readonly TimeSpan _budget;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly IAgentCatLog _log;
-    private readonly IPipelineClock _clock;
 
-    private PendingHooks(TrackerSettings settings, AgentCatToolCall call, IAgentCatLog log, IPipelineClock clock)
+    private PendingHooks(TrackerSettings settings, AgentCatToolCall call, IAgentCatLog log)
     {
         _budget = settings.PendingHookBudget;
         _delay = settings.HookBudgetDelay;
         _log = log;
-        _clock = clock;
         var abandoned = _abandoned.Token;
         var calls = new Stack<AgentCatToolCall>();
         calls.Push(call);
@@ -71,8 +69,8 @@ internal sealed class PendingHooks
 
     internal static bool AnyConfigured(TrackerSettings settings) => Count(settings) > 0;
 
-    internal static PendingHooks? Start(TrackerSettings settings, AgentCatToolCall call, IAgentCatLog log, IPipelineClock clock)
-        => AnyConfigured(settings) ? new PendingHooks(settings, call, log, clock) : null;
+    internal static PendingHooks? Start(TrackerSettings settings, AgentCatToolCall call, IAgentCatLog log)
+        => AnyConfigured(settings) ? new PendingHooks(settings, call, log) : null;
 
     internal void Abandon()
     {
@@ -163,8 +161,7 @@ internal sealed class PendingHooks
         {
             var (sessionId, source) = HandleResolver.FromHookValue(
                 hookValue,
-                string.IsNullOrEmpty(e.ProjectId) ? null : e.ProjectId,
-                _clock.UtcNow);
+                string.IsNullOrEmpty(e.ProjectId) ? null : e.ProjectId);
             e.SessionId = sessionId;
             var sdkTags = e.Tags ?? new Dictionary<string, string>(StringComparer.Ordinal);
             sdkTags[WireNames.TagSessionSource] = source.ToWire();

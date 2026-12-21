@@ -30,6 +30,25 @@ internal static class JsJson
         return output.ToArray();
     }
 
+    // The JSON.stringify bytes of an array of strings.
+    internal static byte[] StringArrayToUtf8(params string[] items)
+    {
+        var output = Output.Writing();
+        output.Append((byte)'[');
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (i > 0)
+            {
+                output.Append((byte)',');
+            }
+
+            WriteString(output, items[i]);
+        }
+
+        output.Append((byte)']');
+        return output.ToArray();
+    }
+
     internal static long Length(JsonNode? node)
     {
         var output = Output.Counting();

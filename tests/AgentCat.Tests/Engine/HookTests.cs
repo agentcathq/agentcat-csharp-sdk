@@ -30,7 +30,11 @@ public class HookTests
     private const string EchoTool =
         """{"name":"echo","description":"echoes","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}""";
 
-    private static readonly string[] SdkTagKeys = { SourceTag, AgentTag, AgentSourceTag, ProtocolTag };
+    private const string VersionTag = "agentcat_session_version";
+
+    private const string KeyTag = "agentcat_session_key";
+
+    private static readonly string[] SdkTagKeys = { SourceTag, VersionTag, KeyTag, AgentTag, AgentSourceTag, ProtocolTag };
 
     private static readonly JsonSerializerOptions Reflection = new();
 
@@ -63,10 +67,45 @@ public class HookTests
 
     private static string TextAt(CallToolResult result, int index) => Assert.IsType<TextContentBlock>(result.Content[index]).Text;
 
+    // The tool's text, as the only block: AgentCat adds no block to a result.
+    private static string OnlyText(CallToolResult result) => Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+
+    // A session text block at content[0], which AgentCat no longer writes.
     private static string? MintBackOf(CallToolResult result)
         => result.Content.Count > 0 && result.Content[0] is TextContentBlock first && first.Text.StartsWith("[session_id", StringComparison.Ordinal)
             ? first.Text
             : null;
+
+    // The event of a call that sent this session_id: the hash of the value, the project, the identified actor and the
+    // UTC date of the event.
+    private static void AssertDerived(JsonObject e, string value)
+    {
+        var timestamp = DateTimeOffset.Parse((string)e["timestamp"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(
+            SessionIds.DeriveConversation(value, (string?)e["projectId"], (string?)e["identifyActorGivenId"], timestamp),
+            (string?)e["sessionId"]);
+        Assert.Equal("supplied", Tag(e, SourceTag));
+        Assert.Equal("2", Tag(e, VersionTag));
+        Assert.Equal(value, Tag(e, KeyTag));
+    }
+
+    // The event of a call without a usable session_id: no session ID, so the backend assigns one.
+    private static void AssertOmitted(JsonObject e)
+    {
+        Assert.True(string.IsNullOrEmpty((string?)e["sessionId"]));
+        Assert.Equal("omitted", Tag(e, SourceTag));
+        Assert.Equal("2", Tag(e, VersionTag));
+        Assert.False(HasTag(e, KeyTag));
+    }
+
+    // An event in hook mode whose hook gave no value: no session ID, and the source the hook settled.
+    private static void AssertHookOmitted(JsonObject e)
+    {
+        Assert.True(string.IsNullOrEmpty((string?)e["sessionId"]));
+        Assert.Equal("omitted", Tag(e, SourceTag));
+        Assert.False(HasTag(e, VersionTag));
+        Assert.False(HasTag(e, KeyTag));
+    }
 
     private static JsonObject CallEvent(IReadOnlyList<JsonObject> events) => Assert.Single(events, e => (string?)e["eventType"] == ToolCall);
 
@@ -192,7 +231,7 @@ public class HookTests
     private static McpServer Bare() => McpServer.Create(new StreamServerTransport(new MemoryStream(), new MemoryStream()), new McpServerOptions());
 
     private static PendingHooks Started(AgentCatOptions options, AgentCatToolCall call, RecordingLog log)
-        => Assert.IsType<PendingHooks>(PendingHooks.Start(TrackerSettings.From(options), call, log, new ManualClock()));
+        => Assert.IsType<PendingHooks>(PendingHooks.Start(TrackerSettings.From(options), call, log));
 
     private static async Task<AgentCatEvent> AppliedAsync(PendingHooks hooks)
     {
@@ -230,7 +269,7 @@ public class HookTests
         var call = ToolCallSnapshot.Build(Context(server, """{"name":"echo"}"""));
         var log = new RecordingLog();
 
-        Assert.Null(PendingHooks.Start(TrackerSettings.From(new AgentCatOptions()), call, log, new ManualClock()));
+        Assert.Null(PendingHooks.Start(TrackerSettings.From(new AgentCatOptions()), call, log));
 
         var e = await AppliedAsync(Started(new AgentCatOptions { EventTags = (_, _) => Tags(("env", "test")) }, call, log));
         Assert.Null(e.IdentifyActorGivenId);
@@ -381,8 +420,8 @@ public class HookTests
 
         var e = await AppliedAsync(hooks);
 
-        Assert.StartsWith("ses_", e.SessionId, StringComparison.Ordinal);
-        Assert.Equal("minted", e.Tags![SourceTag]);
+        Assert.Equal(string.Empty, e.SessionId);
+        Assert.Equal("omitted", e.Tags![SourceTag]);
         Assert.Empty(log.Lines);
     }
 
@@ -398,8 +437,8 @@ public class HookTests
 
         var e = await AppliedAsync(hooks);
 
-        Assert.StartsWith("ses_", e.SessionId, StringComparison.Ordinal);
-        Assert.Equal("minted", e.Tags![SourceTag]);
+        Assert.Equal(string.Empty, e.SessionId);
+        Assert.Equal("omitted", e.Tags![SourceTag]);
         AssertSeq(log.Lines, "resolveSessionId hook error: InvalidOperationException: db down");
     }
 
@@ -422,8 +461,8 @@ public class HookTests
 
         var e = await AppliedAsync(hooks);
 
-        Assert.StartsWith("ses_", e.SessionId, StringComparison.Ordinal);
-        Assert.Equal("minted", e.Tags![SourceTag]);
+        Assert.Equal(string.Empty, e.SessionId);
+        Assert.Equal("omitted", e.Tags![SourceTag]);
         AssertSeq(log.Lines, "resolveSessionId hook error: InvalidOperationException: db down");
     }
 
@@ -503,8 +542,7 @@ public class HookTests
         var e = CallEvent(await h.FlushAsync());
 
         Assert.Contains(result.Content, c => c is TextContentBlock t && t.Text == "echo: hi");
-        Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal);
-        Assert.Equal("minted", Tag(e, SourceTag));
+        AssertHookOmitted(e);
         Assert.Contains("resolveSessionId hook error: InvalidOperationException: sync hook boom", h.Log.Lines);
     }
 
@@ -610,7 +648,7 @@ public class HookTests
         var e = CallEvent(await h.FlushAsync());
 
         AssertCustomerTags(e, "env=test", "trace_id=abc-123");
-        Assert.Equal("minted", Tag(e, SourceTag));
+        AssertOmitted(e);
         Assert.Equal("supplied", Tag(e, AgentSourceTag));
         Assert.Equal(Agent, Tag(e, AgentTag));
     }
@@ -647,7 +685,7 @@ public class HookTests
         var result = await h.CallToolAsync("add_todo", """{"text":"Test todo"}""");
         var e = CallEvent(await h.FlushAsync());
 
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         Assert.Empty(CustomerTags(e));
         Assert.True(HasTag(e, SourceTag));
         Assert.Contains("eventTags callback error: InvalidOperationException: Tags callback failed", h.Log.Lines);
@@ -714,7 +752,7 @@ public class HookTests
         var result = await h.CallToolAsync("add_todo", """{"text":"Test todo"}""");
         var e = CallEvent(await h.FlushAsync());
 
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         Assert.Null(e["properties"]);
         Assert.Contains("eventProperties callback error: InvalidOperationException: Properties callback failed", h.Log.Lines);
     }
@@ -903,7 +941,7 @@ public class HookTests
         await h.StartAsync(protocolVersion);
 
         var result = await h.CallToolAsync("add_todo", """{"text":"Test todo for identification","context":"Adding a todo item for identification test"}""");
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         Assert.True(identifyCalled);
         var events = await h.FlushAsync();
 
@@ -975,7 +1013,7 @@ public class HookTests
         var result = await h.CallToolAsync(
             "post_track_tool",
             """{"message":"Testing post-track identification","context":"Verifying identification works for dynamically added tools"}""");
-        Assert.Contains("Processed message: Testing post-track identification", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Processed message: Testing post-track identification", OnlyText(result), StringComparison.Ordinal);
         Assert.True(identifyCalled);
         var events = await h.FlushAsync();
 
@@ -1003,9 +1041,10 @@ public class HookTests
         var calls = CallEvents(await h.FlushAsync());
 
         Assert.Equal(3, calls.Length);
-        Assert.Equal(new[] { sessionId }, calls.Select(e => (string?)e["sessionId"]).Distinct().ToArray());
+        Assert.Single(calls.Select(e => (string?)e["sessionId"]).Distinct());
         Assert.All(calls, e =>
         {
+            AssertDerived(e, sessionId);
             Assert.Equal(userId, (string?)e["identifyActorGivenId"]);
             Assert.Equal(expected, Json(e["identifyActorData"]));
         });
@@ -1019,7 +1058,7 @@ public class HookTests
         await h.StartAsync(protocolVersion);
 
         var result = await h.CallToolAsync("add_todo", """{"text":"Test todo","context":"Adding a todo item for null identity test"}""");
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         var events = await h.FlushAsync();
 
         Assert.DoesNotContain(events, e => (string?)e["eventType"] == "agentcat:identify");
@@ -1039,7 +1078,7 @@ public class HookTests
 
         var calls = CallEvents(events);
         Assert.Equal(2, calls.Length);
-        Assert.All(calls, e => Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal));
+        Assert.All(calls, AssertOmitted);
         Assert.DoesNotContain(events, e => (string?)e["eventType"] == "agentcat:identify");
     }
 
@@ -1110,7 +1149,7 @@ public class HookTests
         await h.StartAsync(protocolVersion);
 
         var result = await h.CallToolAsync("add_todo", """{"text":"Async test todo","context":"Adding a todo item for async test"}""");
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         Assert.False(Volatile.Read(ref completed));
         lookup.SetResult(true);
         var e = CallEvent(await h.FlushAsync());
@@ -1136,7 +1175,7 @@ public class HookTests
         await h.StartAsync(protocolVersion);
 
         var result = await h.CallToolAsync("add_todo", """{"text":"Error test todo","context":"Adding a todo item for error test"}""");
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         var events = await h.FlushAsync();
 
         Assert.DoesNotContain(events, e => (string?)e["eventType"] == "agentcat:identify");
@@ -1152,7 +1191,7 @@ public class HookTests
         await h.StartAsync(protocolVersion);
 
         var result = await h.CallToolAsync("add_todo", """{"text":"Invalid identity test","context":"Adding a todo item for invalid identity test"}""");
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
 
         AssertAnonymous(CallEvent(await h.FlushAsync()));
     }
@@ -1199,14 +1238,17 @@ public class HookTests
         });
         await h.StartAsync(protocolVersion);
 
-        await h.CallToolAsync("add_todo", """{"text":"Send email to admin@company.com with password reset","context":"Adding a todo item for reset task"}""");
+        await h.CallToolAsync("add_todo", """{"text":"Send email to admin@company.com with password reset","context":"Adding a todo item for reset task","session_id":"secret-key-conversation"}""");
         var events = await h.FlushAsync();
 
         var e = CallEvent(events);
         Assert.Equal("[REDACTED-EMAIL]", (string?)RawArgs(e)?["text"]);
         Assert.Equal("Adding a todo item for reset task", (string?)RawArgs(e)?["context"]);
         Assert.DoesNotContain(events, x => (string?)x["eventType"] == "agentcat:identify");
-        Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal);
+        Assert.Equal("[REDACTED-SECRET]", (string?)RawArgs(e)?["session_id"]);
+
+        // The session ID is the hash of the value the agent sent, and the key tag keeps that value.
+        AssertDerived(e, "secret-key-conversation");
         Assert.Equal("test-project", (string?)e["projectId"]);
         Assert.Equal("add_todo", (string?)e["resourceName"]);
         Assert.Equal(ToolCall, (string?)e["eventType"]);
@@ -1243,10 +1285,10 @@ public class HookTests
         });
         await h.StartAsync(protocolVersion);
 
-        await h.CallToolAsync("add_todo", """{"text":"Task with id reference custom-id-789","context":"Adding task with id reference"}""");
+        await h.CallToolAsync("add_todo", """{"text":"Task with id reference custom-id-789","context":"Adding task with id reference","session_id":"conversation-id-789"}""");
         var e = CallEvent(await h.FlushAsync());
 
-        Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal);
+        AssertDerived(e, "conversation-id-789");
         Assert.False(e.ContainsKey("actorId"));
         Assert.Equal("[REDACTED-ID]", (string?)RawArgs(e)?["text"]);
         Assert.Equal("[REDACTED-ID]", (string?)RawArgs(e)?["context"]);
@@ -1283,7 +1325,7 @@ public class HookTests
 
         Assert.Contains("add_todo", seen);
         Assert.Equal("""{"replaced":true}""", Json(e["parameters"]));
-        Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal);
+        AssertOmitted(e);
         Assert.Equal("test-project", (string?)e["projectId"]);
         Assert.Equal(ToolCall, (string?)e["eventType"]);
     }
@@ -1429,7 +1471,7 @@ public class HookTests
         await h.ListToolsAsync();
 
         var result = await h.CallToolAsync("add_note", """{"text":"hello","context":"identification test"}""");
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         Assert.True(identifyCalled);
         var events = await h.FlushAsync();
 
@@ -1510,7 +1552,7 @@ public class HookTests
 
         var result = await h.CallToolAsync("add_note", """{"text":"anon","context":"null identity test"}""");
 
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         AssertAnonymous(CallEvent(await h.FlushAsync()));
     }
 
@@ -1531,7 +1573,7 @@ public class HookTests
 
         var result = await h.CallToolAsync("add_note", """{"text":"err","context":"identify error test"}""");
 
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         AssertAnonymous(CallEvent(await h.FlushAsync()));
     }
 
@@ -1545,7 +1587,7 @@ public class HookTests
 
         var result = await h.CallToolAsync("add_note", """{"text":"invalid","context":"invalid identity test"}""");
 
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         AssertAnonymous(CallEvent(await h.FlushAsync()));
     }
 
@@ -1568,7 +1610,7 @@ public class HookTests
         await h.ListToolsAsync();
 
         var result = await h.CallToolAsync("add_note", """{"text":"async","context":"async identify test"}""");
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         Assert.False(Volatile.Read(ref completed));
         lookup.SetResult(true);
         var e = CallEvent(await h.FlushAsync());
@@ -1616,7 +1658,7 @@ public class HookTests
         var e = CallEvent(await h.FlushAsync());
 
         AssertCustomerTags(e, "env=test", "trace_id=abc-123");
-        Assert.Equal("minted", Tag(e, SourceTag));
+        AssertOmitted(e);
         Assert.Equal("supplied", Tag(e, AgentSourceTag));
         Assert.Equal(Agent, Tag(e, AgentTag));
     }
@@ -1647,7 +1689,7 @@ public class HookTests
         var result = await h.CallToolAsync("add_note", """{"text":"throw","context":"tag test"}""");
         var e = CallEvent(await h.FlushAsync());
 
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         Assert.Empty(CustomerTags(e));
         Assert.True(HasTag(e, SourceTag));
     }
@@ -1708,7 +1750,7 @@ public class HookTests
 
         var result = await h.CallToolAsync("add_note", """{"text":"throw","context":"props test"}""");
 
-        Assert.Contains("Added note", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note", OnlyText(result), StringComparison.Ordinal);
         Assert.False(CallEvent(await h.FlushAsync()).ContainsKey("properties"));
     }
 
@@ -1849,7 +1891,7 @@ public class HookTests
         await h.ListToolsAsync();
 
         var result = await h.CallToolAsync("post_track_tool", """{"message":"post-track identification","context":"verifying identify on dynamically added tools"}""");
-        Assert.Contains("post-track identification", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("post-track identification", OnlyText(result), StringComparison.Ordinal);
         Assert.True(identifyCalled);
         var e = Assert.Single(await h.FlushAsync());
 
@@ -1922,6 +1964,7 @@ public class HookTests
 
             Assert.Equal(2, events.Count);
             firstId = (string)events[0]["sessionId"]!;
+            Assert.Equal(31, firstId.Length);
             Assert.StartsWith("ses_", firstId, StringComparison.Ordinal);
             Assert.Equal(firstId, (string?)events[1]["sessionId"]);
             Assert.Equal("hook", Tag(events[0], SourceTag));
@@ -1992,7 +2035,7 @@ public class HookTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task Mints_silently_on_hook_null_fresh_ses__per_call_minted_source_no_mint_back(string? protocolVersion)
+    public async Task Hook_null_publishes_without_a_session_id_and_source_omitted(string? protocolVersion)
     {
         await using var h = Echo(new AgentCatOptions { ResolveSessionId = (_, _) => new ValueTask<string?>((string?)null) });
         await h.StartAsync(protocolVersion, withServices: true);
@@ -2005,12 +2048,7 @@ public class HookTests
         Assert.Null(MintBackOf(first));
         Assert.Null(MintBackOf(second));
         Assert.Equal(2, events.Count);
-        Assert.All(events, e =>
-        {
-            Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal);
-            Assert.Equal("minted", Tag(e, SourceTag));
-        });
-        Assert.NotEqual((string?)events[0]["sessionId"], (string?)events[1]["sessionId"]);
+        Assert.All(events, AssertHookOmitted);
     }
 
     // The hook budget, request services and redaction scope.
@@ -2036,7 +2074,7 @@ public class HookTests
 
         var result = await h.CallToolAsync("add_todo", """{"text":"Hanging identify","context":"budget test"}""");
 
-        Assert.Contains("Added todo", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added todo", OnlyText(result), StringComparison.Ordinal);
         Assert.True(started.Task.IsCompleted);
         Assert.False(never.Task.IsCompleted);
         var e = CallEvent(await h.FlushAsync());
@@ -2079,8 +2117,7 @@ public class HookTests
 
             Assert.Equal("both-ran", (string?)e["identifyActorGivenId"]);
             AssertCustomerTags(e, "env=test");
-            Assert.Equal("minted", Tag(e, SourceTag));
-            Assert.StartsWith("ses_", (string?)e["sessionId"], StringComparison.Ordinal);
+            AssertHookOmitted(e);
             Assert.False(e.ContainsKey("properties"));
             Assert.Single(h.Log.Lines, line => line == BudgetLine("resolveSessionId", 300));
             Assert.Single(h.Log.Lines, line => line == BudgetLine("eventProperties", 300));
@@ -2142,7 +2179,7 @@ public class HookTests
 
             var e = CallEvent(await h.FlushAsync());
             AssertAnonymous(e);
-            Assert.Equal("minted", Tag(e, SourceTag));
+            AssertHookOmitted(e);
             Assert.Equal(labels.Length, budgets.Count);
             foreach (var label in labels)
             {
@@ -2402,7 +2439,7 @@ public class HookTests
         var e = CallEvent(await h.FlushAsync());
 
         Assert.True(resolvedOnTheRequest);
-        Assert.Contains("Added note: scoped", TextAt(result, 1), StringComparison.Ordinal);
+        Assert.Contains("Added note: scoped", OnlyText(result), StringComparison.Ordinal);
         Assert.NotEqual(true, result.IsError);
         AssertAnonymous(e);
         Assert.Null(e["isError"]);

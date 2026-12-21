@@ -19,7 +19,7 @@ internal static class Scenarios
     internal const string TaskHookDeterministic = "task-hook-deterministic";
     internal const string TaskHookNull = "task-hook-null";
     internal const string TaskSuppliedContinuity = "task-supplied-continuity";
-    internal const string MintBackStructuredMirror = "mint-back-structured-mirror";
+    internal const string StructuredResultUntouched = "structured-result-untouched";
     internal const string StrictSchemaInjection = "strict-schema-injection";
     internal const string StripProofLoose = "strip-proof-loose";
     internal const string ErrorPath = "error-path";
@@ -65,7 +65,7 @@ internal static class Scenarios
         TaskHookDeterministic,
         TaskHookNull,
         TaskSuppliedContinuity,
-        MintBackStructuredMirror,
+        StructuredResultUntouched,
         StrictSchemaInjection,
         StripProofLoose,
         ErrorPath,
@@ -129,7 +129,7 @@ internal static class Scenarios
             case BaselineDefaults:
             case ReportMissingCall:
             case TaskSuppliedContinuity:
-            case MintBackStructuredMirror:
+            case StructuredResultUntouched:
             case StrictSchemaInjection:
             case StripProofLoose:
             case ErrorPath:

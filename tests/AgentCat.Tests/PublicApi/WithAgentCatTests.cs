@@ -56,7 +56,7 @@ public class WithAgentCatTests
         Assert.True(HasContext(Assert.Single(tools, t => t.Name == "echo")));
         var result = await h.CallToolAsync("echo", """{"msg":"hi","context":"di install"}""");
         Assert.Contains(result.Content, c => c is TextContentBlock t && t.Text == "echo:hi");
-        Assert.Single(result.Content, c => c is TextContentBlock t && t.Text.StartsWith("[session_id", StringComparison.Ordinal));
+        Assert.Single(result.Content);
 
         var e = Assert.Single(await rt.FlushAsync());
         Assert.Equal("proj_test", e.ProjectId);
@@ -308,7 +308,7 @@ public class WithAgentCatTests
         Assert.Single(tools, t => t.Name == "get_more_tools");
         var result = await h.CallToolAsync("echo", """{"msg":"hi","context":"double registration"}""");
         Assert.Contains(result.Content, c => c is TextContentBlock t && t.Text == "echo:hi");
-        Assert.Single(result.Content, c => c is TextContentBlock t && t.Text.StartsWith("[session_id", StringComparison.Ordinal));
+        Assert.Single(result.Content);
 
         var e = Assert.Single(await rt.FlushAsync());
         Assert.Equal("proj_first", e.ProjectId);
@@ -689,7 +689,7 @@ public class WithAgentCatTests
             options.Filters.Request.CallToolFilters,
             f => Assert.Same(tracker.Seams.Outer, f),
             f => Assert.Same(tracker.Seams.Inner, f));
-        Assert.Same(tracker.Seams.Outgoing, Assert.Single(options.Filters.Message.OutgoingFilters));
+        Assert.Empty(options.Filters.Message.OutgoingFilters);
     }
 
     private static void AssertUntouched(McpServerOptions options)
