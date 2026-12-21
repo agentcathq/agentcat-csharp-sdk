@@ -58,6 +58,55 @@ public class E2ECaseTests
         Assert.Equal("any strict", Assert.Single(e2e.Events, e => e.ResourceName == "strict").UserIntent);
     }
 
+    // No value of an injected parameter keeps a call from the tool: the server does not check arguments against the
+    // listed schema (minLength 8 included), and AgentCat strips the parameters whatever their type. A short value and a
+    // number are conversation values; "start", "" and a missing session_id are omitted. agent_id and context may be
+    // missing or not strings. The strict tool fails on any argument besides msg, so its text proves the stripping.
+    [Theory]
+    [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
+    public async Task No_injected_parameter_value_keeps_a_call_from_the_tool_on_every_lane(string lane)
+    {
+        await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.AgentTrackingOmitted);
+        const string agent = "\"agent_id\":\"model|harness|k3n9x\",\"context\":\"injected value check\"";
+        var cases = new (string Msg, string Arguments, string? Derived)[]
+        {
+            ("short", "{\"msg\":\"short\",\"session_id\":\"abc\"," + agent + "}", "abc"),
+            ("number", "{\"msg\":\"number\",\"session_id\":1766361600," + agent + "}", "1766361600"),
+            ("start", "{\"msg\":\"start\",\"session_id\":\"start\"," + agent + "}", null),
+            ("empty", "{\"msg\":\"empty\",\"session_id\":\"\"," + agent + "}", null),
+            ("missing", "{\"msg\":\"missing\"," + agent + "}", null),
+            ("no-agent-no-context", "{\"msg\":\"no-agent-no-context\",\"session_id\":\"abc\"}", "abc"),
+            ("non-string-agent-context", "{\"msg\":\"non-string-agent-context\",\"session_id\":\"abc\",\"agent_id\":42,\"context\":{\"why\":7}}", "abc"),
+        };
+
+        await e2e.ListToolsAsync();
+        foreach (var (msg, arguments, _) in cases)
+        {
+            var result = await e2e.CallToolAsync("strict", arguments);
+            E2EAssert.Succeeded(result);
+            E2EAssert.Untouched(result);
+            Assert.Equal(msg, Assert.Single(ToolResults.Texts(result)));
+        }
+
+        await e2e.AssertEventCountAsync(cases.Length);
+        foreach (var (msg, _, derived) in cases)
+        {
+            var e = Assert.Single(e2e.Events, e => e.Argument("msg") == msg);
+            Assert.Equal("strict", e.ResourceName);
+            if (derived is null)
+            {
+                E2EAssert.Omitted(e);
+            }
+            else
+            {
+                E2EAssert.Derived(e, derived);
+            }
+        }
+
+        Assert.Equal("injected value check", Assert.Single(e2e.Events, e => e.Argument("msg") == "short").UserIntent);
+        Assert.Null(Assert.Single(e2e.Events, e => e.Argument("msg") == "no-agent-no-context").UserIntent);
+    }
+
     // The Mcp-Session-Id of a stateful HTTP session is the transport's: the event carries it as parameters.extra.sessionId
     // and takes its own session from the session_id argument only.
     [Theory]

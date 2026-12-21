@@ -13,7 +13,7 @@ internal static class Scenarios
     internal const string ReportMissingCall = "report-missing-call";
     internal const string ContextOff = "context-off";
     internal const string ContextCustomDescription = "context-custom-description";
-    internal const string AgentTrackingMint = "agent-tracking-mint";
+    internal const string AgentTrackingOmitted = "agent-tracking-omitted";
     internal const string AgentTrackingSupplied = "agent-tracking-supplied";
     internal const string AgentTrackingXHook = "agent-tracking-x-hook";
     internal const string TaskHookDeterministic = "task-hook-deterministic";
@@ -59,7 +59,7 @@ internal static class Scenarios
         ReportMissingCall,
         ContextOff,
         ContextCustomDescription,
-        AgentTrackingMint,
+        AgentTrackingOmitted,
         AgentTrackingSupplied,
         AgentTrackingXHook,
         TaskHookDeterministic,
@@ -93,7 +93,7 @@ internal static class Scenarios
             case ContextCustomDescription:
                 options.CustomContextDescription = CustomContextDescriptionValue;
                 break;
-            case AgentTrackingMint:
+            case AgentTrackingOmitted:
             case AgentTrackingSupplied:
                 options.EnableAgentTracking = true;
                 break;

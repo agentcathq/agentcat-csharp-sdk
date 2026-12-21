@@ -228,7 +228,7 @@ public class ScenarioMatrixTests
     [MemberData(nameof(LaneData.AllLanes), MemberType = typeof(LaneData))]
     public async Task agent_tracking_omitted(string lane)
     {
-        await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.AgentTrackingMint);
+        await using var e2e = await Lanes.Get(lane).StartAsync(Scenarios.AgentTrackingOmitted);
 
         var tools = (await e2e.ListToolsAsync()).Tools;
         foreach (var name in new[] { "echo", "structured", WireNames.GetMoreToolsName })
