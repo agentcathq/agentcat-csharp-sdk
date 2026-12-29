@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Errors;
 using AgentCat.Internal.Ids;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
@@ -897,6 +898,43 @@ public class ThrownExceptionTests
         Assert.Equal(typeof(CallToolSeam).FullName, (string?)frames[frames.Length - 1]["module"]);
         var stack = ((string?)errors[1]["stack"])!.Split('\n');
         Assert.Contains(typeof(CallToolSeam).FullName + ".", stack[stack.Length - 1], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [MemberData(nameof(Protocols))]
+    public async Task Deferred_error_capture_keeps_the_stack_seen_when_the_seam_catches_it(string? protocolVersion)
+    {
+        var released = Signal<bool>();
+        var thrown = new InvalidOperationException("stack snapshot");
+        JsonObject? caught = null;
+        await using var h = new EngineHarness(options: new AgentCatOptions
+        {
+            Identify = async (_, _) =>
+            {
+                await released.Task;
+                return null;
+            },
+        });
+        h.AddHandlerTool(
+            """{"name":"explode","inputSchema":{"type":"object"}}""",
+            (_, _) => throw thrown);
+        await h.StartAsync(protocolVersion);
+        h.Tracker!.OnCallStage = stage =>
+        {
+            if (stage == "fail")
+            {
+                caught = ExceptionCapture.Capture(thrown);
+            }
+        };
+
+        var result = await h.CallToolAsync("explode");
+        released.SetResult(true);
+        var error = ErrorOf(CallEvent(await h.FlushAsync()));
+
+        Assert.True(result.IsError);
+        Assert.NotNull(caught);
+        Assert.Equal(Json(caught["frames"]), Json(error["frames"]));
+        Assert.Equal((string?)caught["stack"], (string?)error["stack"]);
     }
 
     [Theory]

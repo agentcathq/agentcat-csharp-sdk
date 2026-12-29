@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
@@ -210,6 +211,9 @@ internal sealed class CallToolSeam
                 Fail(tracker, context, name, call, ex, cancellationToken);
             }
 
+            // A plain rethrow can replace this frame's source line on .NET Framework. Preserve the caught stack
+            // before the pipeline reads it, without moving error serialization onto the request path.
+            ExceptionDispatchInfo.Capture(ex).Throw();
             throw;
         }
         finally
