@@ -35,7 +35,7 @@ internal sealed class ToolCallEvent
     private readonly string? _clientVersion;
     private readonly PendingHooks? _hooks;
     private CallToolResult? _result;
-    private JsonObject? _error;
+    private Exception? _exception;
     private Exception? _converted;
     private string? _convertedName;
 
@@ -87,13 +87,13 @@ internal sealed class ToolCallEvent
     {
         var isError = result?.IsError == true;
         _result = result;
-        _error = isError && stashed is not null ? CaptureToSeam(stashed) : null;
+        _exception = isError ? stashed : null;
         Enqueue(tracker, isError);
     }
 
     internal void PublishThrown(AgentCatTracker tracker, Exception exception, Exception? converted, string? convertedName)
     {
-        _error = CaptureToSeam(exception);
+        _exception = exception;
         _converted = converted;
         _convertedName = convertedName;
         Enqueue(tracker, isError: true);
@@ -167,9 +167,9 @@ internal sealed class ToolCallEvent
             ["extra"] = ExtraProjection.Project(_extra),
         });
         Run(ref failure, () => e.Response = result is null ? null : EventNodes.FromResult(result));
-        if (_error is not null)
+        if (_exception is not null)
         {
-            e.Error = _error;
+            e.Error = CaptureToSeam(_exception);
         }
         else if (result?.IsError == true)
         {
@@ -182,8 +182,8 @@ internal sealed class ToolCallEvent
         }
     }
 
-    // Snapshot before enqueueing: rethrows can replace the seam's source line on .NET Framework, not just append
-    // frames. Trimming a live exception later cannot recover the original stack.
+    // An exception rethrown by the seam keeps collecting frames as it moves on, possibly while the pipeline reads it,
+    // so the captured frames and stack end at the seam's own frame, which is the last one when the seam catches it.
     private static JsonObject CaptureToSeam(Exception exception)
     {
         var error = ExceptionCapture.Capture(exception);

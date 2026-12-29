@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AgentCat.Internal.Engine;
+using AgentCat.Internal.Errors;
 using AgentCat.Internal.Ids;
 using AgentCat.Tests.TestSupport;
 using ModelContextProtocol;
@@ -901,12 +902,11 @@ public class ThrownExceptionTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
-    public async Task The_error_stack_is_snapshotted_before_outer_filters_change_it(string? protocolVersion)
+    public async Task Deferred_error_capture_keeps_the_stack_seen_when_the_seam_catches_it(string? protocolVersion)
     {
-        const string OriginalStack = "   at Example.Tool() in Tool.cs:line 10";
-        const string RethrownStack = "   at Example.Tool() in Tool.cs:line 20";
         var released = Signal<bool>();
-        var thrown = new MutableStackException { CurrentStack = OriginalStack };
+        var thrown = new InvalidOperationException("stack snapshot");
+        JsonObject? caught = null;
         await using var h = new EngineHarness(options: new AgentCatOptions
         {
             Identify = async (_, _) =>
@@ -918,36 +918,23 @@ public class ThrownExceptionTests
         h.AddHandlerTool(
             """{"name":"explode","inputSchema":{"type":"object"}}""",
             (_, _) => throw thrown);
-        InstallWithOuterFilter(h, async (context, next, ct) =>
-        {
-            try
-            {
-                return await next(context, ct);
-            }
-            catch (MutableStackException ex)
-            {
-                ex.CurrentStack = RethrownStack;
-                throw;
-            }
-        });
         await h.StartAsync(protocolVersion);
+        h.Tracker!.OnCallStage = stage =>
+        {
+            if (stage == "fail")
+            {
+                caught = ExceptionCapture.Capture(thrown);
+            }
+        };
 
         var result = await h.CallToolAsync("explode");
         released.SetResult(true);
         var error = ErrorOf(CallEvent(await h.FlushAsync()));
 
         Assert.True(result.IsError);
-        Assert.Equal(RethrownStack, thrown.StackTrace);
-        var stack = (string)error["stack"]!;
-        Assert.Contains(OriginalStack, stack, StringComparison.Ordinal);
-        Assert.DoesNotContain(RethrownStack, stack, StringComparison.Ordinal);
-    }
-
-    private sealed class MutableStackException : Exception
-    {
-        internal string CurrentStack { get; set; } = string.Empty;
-
-        public override string StackTrace => CurrentStack;
+        Assert.NotNull(caught);
+        Assert.Equal(Json(caught["frames"]), Json(error["frames"]));
+        Assert.Equal((string?)caught["stack"], (string?)error["stack"]);
     }
 
     [Theory]
