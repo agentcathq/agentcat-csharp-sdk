@@ -901,6 +901,57 @@ public class ThrownExceptionTests
 
     [Theory]
     [MemberData(nameof(Protocols))]
+    public async Task The_error_stack_is_snapshotted_before_outer_filters_change_it(string? protocolVersion)
+    {
+        const string OriginalStack = "   at Example.Tool() in Tool.cs:line 10";
+        const string RethrownStack = "   at Example.Tool() in Tool.cs:line 20";
+        var released = Signal<bool>();
+        var thrown = new MutableStackException { CurrentStack = OriginalStack };
+        await using var h = new EngineHarness(options: new AgentCatOptions
+        {
+            Identify = async (_, _) =>
+            {
+                await released.Task;
+                return null;
+            },
+        });
+        h.AddHandlerTool(
+            """{"name":"explode","inputSchema":{"type":"object"}}""",
+            (_, _) => throw thrown);
+        InstallWithOuterFilter(h, async (context, next, ct) =>
+        {
+            try
+            {
+                return await next(context, ct);
+            }
+            catch (MutableStackException ex)
+            {
+                ex.CurrentStack = RethrownStack;
+                throw;
+            }
+        });
+        await h.StartAsync(protocolVersion);
+
+        var result = await h.CallToolAsync("explode");
+        released.SetResult(true);
+        var error = ErrorOf(CallEvent(await h.FlushAsync()));
+
+        Assert.True(result.IsError);
+        Assert.Equal(RethrownStack, thrown.StackTrace);
+        var stack = (string)error["stack"]!;
+        Assert.Contains(OriginalStack, stack, StringComparison.Ordinal);
+        Assert.DoesNotContain(RethrownStack, stack, StringComparison.Ordinal);
+    }
+
+    private sealed class MutableStackException : Exception
+    {
+        internal string CurrentStack { get; set; } = string.Empty;
+
+        public override string StackTrace => CurrentStack;
+    }
+
+    [Theory]
+    [MemberData(nameof(Protocols))]
     public async Task A_thrown_aggregate_keeps_every_inner_exception_after_the_seam_cut(string? protocolVersion)
     {
         var released = Signal<bool>();
